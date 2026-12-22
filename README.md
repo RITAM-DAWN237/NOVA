@@ -1,6 +1,6 @@
 <div align="center">
 
-# NOVA
+<img src="docs/images/banner.jpg" alt="NOVA — Personal AI Assistant for Windows" width="100%" />
 
 **A personal AI assistant for Windows 10 and 11 that you talk to or type to**
 
