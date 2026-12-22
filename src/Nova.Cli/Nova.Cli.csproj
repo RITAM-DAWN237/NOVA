@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><AssemblyName>nova-cli</AssemblyName><RootNamespace>Nova.Cli</RootNamespace></PropertyGroup>
+  <ItemGroup><ProjectReference Include="..\Nova.Core\Nova.Core.csproj" /></ItemGroup>
+</Project>

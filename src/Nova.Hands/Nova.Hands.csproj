@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Nova.Hands</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Interop.UIAutomationClient" Version="10.*" />
+    <ProjectReference Include="..\Nova.Core\Nova.Core.csproj" />
+    <InternalsVisibleTo Include="Nova.Tests" />
+  </ItemGroup>
+</Project>

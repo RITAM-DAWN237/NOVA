@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Nova.Live</RootNamespace>
+    <ApplicationManifest>..\..\src\Nova.Shell\app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Nova.Hands\Nova.Hands.csproj" />
+  </ItemGroup>
+</Project>

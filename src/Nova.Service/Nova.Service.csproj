@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>NovaCore</AssemblyName>
+    <ApplicationIcon>..\..\assets\nova.ico</ApplicationIcon>
+    <RootNamespace>Nova.Service</RootNamespace>
+    <ApplicationManifest>..\Nova.Shell\app.manifest</ApplicationManifest>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>false</TieredPGO>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="org.k2fsa.sherpa.onnx" Version="2.0.4" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.*" />
+    <ProjectReference Include="..\Nova.Core\Nova.Core.csproj" />
+    <ProjectReference Include="..\Nova.Hands\Nova.Hands.csproj" />
+    <InternalsVisibleTo Include="Nova.Tests" />
+  </ItemGroup>
+</Project>

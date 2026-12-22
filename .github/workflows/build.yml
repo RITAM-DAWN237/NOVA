@@ -1,0 +1,16 @@
+name: Build
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with: { dotnet-version: 10.0.x }
+      # The tests need a sound device and the voice models, so they run on a real PC; here everything is only built.
+      - name: Build
+        shell: bash
+        run: for p in src/Nova.Service src/Nova.Cli src/Nova.Control src/Nova.Spatial tests/Nova.Tests; do dotnet build "$p" -c Release --nologo -v q || exit 1; done
