@@ -277,9 +277,43 @@ public class SightTests : IDisposable
     {
         var names = Tools.For(k, k.Assistant, "voice", "en", new Run(), (_, _) => { }, _ => { }).Select(t => t.Name).ToHashSet();
         Assert.Contains("screen_act", names);
+        Assert.Contains("screen_zoom", names);
         Assert.Contains("point_at", names);
         Assert.Contains("vision_mode", names);
         Assert.Contains("chess_move", names);
+        Assert.Contains("clipboard", names);
+        Assert.Contains("brightness", names);
+        Assert.Contains("system_status", names);
+        Assert.Contains("alarm", names);
+        Assert.Contains("file_read", names);
+        Assert.Contains("file_write", names);
+        Assert.Contains("shell_run", names);
         Assert.True(Tools.Acts("screen_act"));
+    }
+
+    [Fact]
+    public void Memory_brief_and_auto_memory_support_persistent_recall()
+    {
+        var me = k.Memory.Entity("topic", "User");
+        k.Memory.Learn(me.Id, "name", "Ritam", Certainty.Confirmed, 1, Origin.Owner, "voice");
+        k.Memory.Learn(me.Id, "city", "Haldia", Certainty.Proposed, .8, Origin.Model, "chat");
+        var brief = k.Memory.Brief();
+        Assert.Contains("Ritam", brief);
+        Assert.Contains("Haldia", brief);
+    }
+
+    [Fact]
+    public void Shell_run_always_asks_approval_and_vision_patch_diff_works()
+    {
+        k.Settings.Set("autonomy", "autonomous", Origin.Owner);
+        Assert.Equal(Verdict.Ask, k.Guardian.Evaluate(new("command.run", new { command = "echo hi" }, Origin.Model, "voice", "Run command", Tainted: false, Named: true)).Verdict);
+        Assert.Equal(Verdict.Allow, k.Guardian.Evaluate(new("display.set", new { to = 70 }, Origin.Model, "voice", "Brightness")).Verdict);
+
+        var p1 = new byte[16 * 16 * 4];
+        var p2 = new byte[16 * 16 * 4];
+        for (int i = 0; i < p2.Length; i += 4) { p2[i] = 100; p2[i + 1] = 100; p2[i + 2] = 100; p2[i + 3] = 255; }
+        Assert.Equal(0, Vision.PatchDiff(p1, p1));
+        Assert.True(Vision.PatchDiff(p1, p2) > 90);
+        Assert.InRange(SystemKit.Health().RamPercent, 0, 100);
     }
 }

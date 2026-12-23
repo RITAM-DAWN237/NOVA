@@ -119,10 +119,66 @@ public sealed partial class Memory(Db db, EventLog events, IClock clock)
 
     public List<(Entity Entity, Fact Fact)> Search(string query, int limit = 8)
     {
-        var terms = Norm(query).Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(t => t.Length > 1).Take(12).Select(t => $"\"{t}\"*").ToArray();
+        var normQ = Norm(query);
+        var terms = normQ.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(t => t.Length > 1).Take(12).Select(t => $"\"{t}\"*").ToArray();
         if (terms.Length == 0) return [];
-        return [.. db.Query("SELECT f.* FROM facts_fts x JOIN facts f ON f.id=x.id WHERE facts_fts MATCH $q AND f.replaced_by IS NULL ORDER BY bm25(facts_fts) LIMIT $limit",
-            new { q = string.Join(" OR ", terms), limit }, MapF).Select(f => (ById(f.Entity)!, f))];
+        var fts = db.Query("SELECT f.* FROM facts_fts x JOIN facts f ON f.id=x.id WHERE facts_fts MATCH $q AND f.replaced_by IS NULL ORDER BY bm25(facts_fts) LIMIT $limit",
+            new { q = string.Join(" OR ", terms), limit }, MapF).Select(f => (ById(f.Entity)!, f)).ToList();
+        if (fts.Count >= Math.Min(limit, 3) || normQ.Length < 3) return fts;
+
+        // Lightweight character trigram similarity fallback catches typos, phrasing shifts, and Hinglish variations offline.
+        var seen = fts.Select(x => x.Item2.Id).ToHashSet();
+        var qGrams = Trigrams(normQ);
+        var extra = db.Query("""
+            SELECT f.* FROM facts f
+            WHERE f.replaced_by IS NULL
+            ORDER BY f.updated DESC
+            LIMIT 400
+            """, null, MapF)
+            .Where(f => !seen.Contains(f.Id))
+            .Select(f =>
+            {
+                var e = ById(f.Entity)!;
+                var score = Similarity(qGrams, Trigrams(Norm($"{e.Name} {f.Key} {f.Value}")));
+                return (Entity: e, Fact: f, Score: score);
+            })
+            .Where(x => x.Score >= 0.22)
+            .OrderByDescending(x => x.Score)
+            .Take(limit - fts.Count)
+            .Select(x => (x.Entity, x.Fact));
+        fts.AddRange(extra);
+        return fts;
+    }
+
+    static HashSet<string> Trigrams(string s)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        if (s.Length < 3) { if (s.Length > 0) set.Add(s); return set; }
+        var padded = " " + s + " ";
+        for (int i = 0; i <= padded.Length - 3; i++) set.Add(padded.Substring(i, 3));
+        return set;
+    }
+
+    static double Similarity(HashSet<string> a, HashSet<string> b)
+    {
+        if (a.Count == 0 || b.Count == 0) return 0;
+        int hit = 0;
+        foreach (var g in a) if (b.Contains(g)) hit++;
+        return hit / Math.Sqrt((double)a.Count * b.Count);
+    }
+
+    public string Brief(int maxFacts = 25)
+    {
+        var now = clock.Now;
+        var rows = db.Query("""
+            SELECT e.name, f.key, f.value, f.origin, f.certainty
+            FROM facts f JOIN entities e ON e.id = f.entity
+            WHERE f.replaced_by IS NULL AND (f.expires IS NULL OR f.expires > $now)
+            ORDER BY (f.origin = 'owner') DESC, f.updated DESC
+            LIMIT $limit
+            """, new { now, limit = maxFacts }, r => (Entity: r.Str("name"), Key: r.Str("key"), Val: r.Str("value")));
+        if (rows.Count == 0) return "";
+        return string.Join("; ", rows.Select(r => $"{r.Entity} {r.Key}: {r.Val}"));
     }
 
     public string Export()

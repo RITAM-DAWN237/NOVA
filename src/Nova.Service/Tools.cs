@@ -16,7 +16,7 @@ public static class Tools
     public static bool Outside(string tool) => Strangers.Contains(tool);
     public static string Doing(string tool) => tool switch
     {
-        "web_read" => "Reading a page", "news_search" => "Checking the news", "look_up" => "Looking it up", "github_search" => "Searching GitHub", "app_open" => "Opening an app", "page_open" => "Opening a page", "press" => "Pressing it", "screen_act" => "Acting on screen", "point_at" => "Pointing it out", "vision_mode" => "Changing screen vision", "chess_move" => "Making the move", "type_text" => "Typing", "screen_look" => "Looking at the screen", "scroll" => "Scrolling", "plan_read" => "Checking your plan", "task_add" or "task_set" => "Updating your tasks",
+        "web_read" => "Reading a page", "news_search" => "Checking the news", "look_up" => "Looking it up", "github_search" => "Searching GitHub", "app_open" => "Opening an app", "page_open" => "Opening a page", "press" => "Pressing it", "screen_act" => "Acting on screen", "screen_zoom" => "Zooming in", "cursor_look" => "Checking under your cursor", "point_at" => "Pointing it out", "vision_mode" => "Changing screen vision", "clipboard" => "Using the clipboard", "brightness" => "Changing brightness", "system_status" => "Checking system health", "alarm" => "Managing alarms", "file_read" => "Reading a file", "file_write" => "Writing a file", "shell_run" => "Running a command", "chess_move" => "Making the move", "type_text" => "Typing", "screen_look" => "Looking at the screen", "scroll" => "Scrolling", "plan_read" => "Checking your plan", "task_add" or "task_set" => "Updating your tasks",
         "memory_search" => "Remembering", "memory_save" => "Saving that", "mail_search" or "mail_read" => "Reading your mail", "mail_draft" => "Writing a draft", "calendar_read" => "Checking your calendar", "chat_search" or "chat_read" => "Looking through earlier conversations", "show" => "Putting it on screen", "videos_latest" => "Checking the channel", "media" => "Using the player", "volume" => "Changing the volume", "window" => "Arranging windows", "file_find" => "Looking for the file", "file_open" => "Opening a file", "remind" => "Setting a reminder", "weather" => "Checking the weather", "video_plan" => "Planning the video", _ => "Working on it",
     };
 
@@ -121,18 +121,34 @@ public static class Tools
                 if (Desk.Front()?.Handle != f.Handle) await Desk.Focus(f.Handle, c); var (t, others, _) = await k.Hands.Hunt(n, f.Handle, 8, c); if (t != null) return await PressIt(t, app, c, action); run.Tainted = run.Private = true;
                 return others.Count > 1 ? "Several things fit, so ask which one, or call screen_look and use a number: " + string.Join(" | ", others.Take(5).Select(o => o.Name)) : $"NOT DONE. I looked and scrolled, and can't see “{n}” in {app}. Call screen_look to see what is there.";
             }),
-            new("screen_act", "Interact visually with ANY point you see on the live screen video feed using normalized 0..1000 coordinates: (0,0) top-left, (500,500) center, (1000,1000) bottom-right. Supports click, right_click, hover, double_click, drag, scroll_down and scroll_up. Great for tabs (×), WhatsApp message bubbles/hover bars/context menus, canvas apps, popups, icons, and dragging chess pieces.", Obj(new { action = new { type = "string", @enum = new[] { "click", "right_click", "hover", "double_click", "drag", "scroll_down", "scroll_up" } }, x = new { type = "number", description = "normalized 0..1000 X coordinate" }, y = new { type = "number", description = "normalized 0..1000 Y coordinate" }, to_x = new { type = "number", description = "for drag: normalized 0..1000 destination X" }, to_y = new { type = "number", description = "for drag: normalized 0..1000 destination Y" }, label = S("brief description of what you are targeting, e.g. 'Chess tab close button'") }, "action", "x", "y"), async (e, c) =>
+            new("screen_act", "Interact visually with ANY point on the screen using normalized 0..1000 coordinates. Pass space='zoom' when aiming from the latest screen_zoom or cursor_look grid image (much more accurate for small buttons, icons, tabs, and menus); otherwise defaults to space='screen' (full monitor). Supports click, right_click, hover, move, double_click, drag, scroll_down and scroll_up.", Obj(new { action = new { type = "string", @enum = new[] { "click", "right_click", "hover", "move", "double_click", "drag", "scroll_down", "scroll_up" } }, x = new { type = "number", description = "normalized 0..1000 X coordinate" }, y = new { type = "number", description = "normalized 0..1000 Y coordinate" }, space = new { type = "string", @enum = new[] { "screen", "zoom" }, description = "defaults to screen; set zoom when reading coordinates off the latest screen_zoom/cursor_look grid" }, to_x = new { type = "number", description = "for drag: normalized 0..1000 destination X" }, to_y = new { type = "number", description = "for drag: normalized 0..1000 destination Y" }, label = S("brief description of what you are targeting, e.g. 'Chess tab close button'") }, "action", "x", "y"), async (e, c) =>
             {
                 var action = Need(e, "action").ToLowerInvariant();
                 var nx = e.Num("x") ?? throw new ArgumentException("“x” is required.");
                 var ny = e.Num("y") ?? throw new ArgumentException("“y” is required.");
+                var space = (e.Str("space") ?? "screen").ToLowerInvariant();
                 var mon = Vision.ActiveMonitor(Desk.Working()?.Handle);
-                var refFrame = k.Voice?.LastFrame ?? new ScreenFrame([], mon.Left, mon.Top, mon.W, mon.H, DateTime.UtcNow, []);
+                ScreenFrame refFrame;
+                if (space == "zoom" && k.Voice?.LastZoom is { } z && (DateTime.UtcNow - z.At).TotalSeconds < 30) refFrame = z;
+                else if (space == "zoom") return "NOT DONE. No recent zoomed frame is active. Call screen_zoom or cursor_look first, or use space='screen'.";
+                else refFrame = k.Voice?.LastFrame ?? new ScreenFrame([], mon.Left, mon.Top, mon.W, mon.H, DateTime.UtcNow, []);
                 var (px, py) = refFrame.ToScreen(nx, ny);
                 var target = Vision.WindowAt(px, py);
                 if (target == 0) return "NOT DONE. Nothing is visible at that point.";
                 var app = Desk.Name(Desk.Of(target));
-                var desc = e.Str("label") is { Length: > 0 } lbl ? $"{action} “{lbl}” in {app}" : $"{action} in {app}";
+                var rawLabel = e.Str("label");
+                var snappedNote = "";
+                if (action is "click" or "right_click" or "hover" or "move" or "double_click" && !string.IsNullOrWhiteSpace(rawLabel))
+                {
+                    var snap = await k.Hands.SnapToLabel(target, px, py, rawLabel, c);
+                    if (snap != null)
+                    {
+                        var moved = (int)Math.Round(Math.Sqrt(Math.Pow(snap.Cx - px, 2) + Math.Pow(snap.Cy - py, 2)));
+                        px = snap.Cx; py = snap.Cy;
+                        snappedNote = $" [snapped via {snap.Method} to “{snap.Name}” Δ{moved}px]";
+                    }
+                }
+                var desc = rawLabel is { Length: > 0 } lbl ? $"{action} “{lbl}” in {app}" : $"{action} in {app}";
                 var named = !run.Foreign && Onscreen.Wanted(run.Recent);
                 string res;
                 if (action == "drag")
@@ -140,28 +156,70 @@ public static class Tools
                     var tx = e.Num("to_x") ?? throw new ArgumentException("“to_x” is required for drag.");
                     var ty = e.Num("to_y") ?? throw new ArgumentException("“to_y” is required for drag.");
                     var (px2, py2) = refFrame.ToScreen(tx, ty);
-                    res = await Act("input.act", new { app, action, x = px, y = py, to_x = px2, to_y = py2, label = e.Str("label") }, desc, t => k.Hands.Drag(target, px, py, px2, py2, t), c, named: named);
+                    res = await Act("input.act", new { app, action, x = px, y = py, to_x = px2, to_y = py2, space, label = rawLabel }, desc, t => k.Hands.Drag(target, px, py, px2, py2, t), c, named: named);
                 }
                 else if (action is "scroll_down" or "scroll_up")
                 {
-                    res = await Act("view.scroll", new { app, action, x = px, y = py }, desc, t => k.Hands.ScrollAt(target, px, py, action == "scroll_down", 5, t), c, named: true);
+                    res = await Act("view.scroll", new { app, action, x = px, y = py, space }, desc, t => k.Hands.ScrollAt(target, px, py, action == "scroll_down", 5, t), c, named: true);
                 }
                 else
                 {
-                    res = await Act("input.act", new { app, action, x = px, y = py, label = e.Str("label") }, desc, t => k.Hands.ClickAt(target, px, py, action, t), c, named: named);
+                    res = await Act("input.act", new { app, action, x = px, y = py, space, label = rawLabel }, desc, async t =>
+                    {
+                        var before = Vision.SamplePatch(px, py, 56);
+                        var o = await k.Hands.ClickAt(target, px, py, action, t);
+                        if (!o.Ok) return o;
+                        await Task.Delay(180, t);
+                        var diff = Vision.PatchDiff(before, Vision.SamplePatch(px, py, 56));
+                        var changed = diff > 1.8;
+                        return action is "hover" or "move" || changed
+                            ? o with { Message = o.Message + snappedNote, Verified = true }
+                            : new(true, o.Message + snappedNote + $" [pixel diff {diff:0.0} — if nothing happened, call screen_zoom near ({nx:0},{ny:0}) and re-aim with space='zoom'.]", false, o.Evidence);
+                    }, c, named: named);
                 }
                 return res;
             }),
-            new("point_at", "Guide mode: move NOVA's visual cursor and draw a temporary highlight mark (ring, box, arrow, underline, or spotlight) at normalized 0..1000 screen coordinates WITHOUT clicking or moving the owner's mouse. Use when asked 'where is…?' or 'show me…'.", Obj(new { x = new { type = "number", description = "normalized 0..1000 center X" }, y = new { type = "number", description = "normalized 0..1000 center Y" }, w = new { type = "number", description = "optional normalized width (default 60)" }, h = new { type = "number", description = "optional normalized height (default 45)" }, kind = new { type = "string", @enum = new[] { "ring", "box", "arrow", "underline", "spotlight" } }, label = S("short caption shown beside the highlight"), seconds = new { type = "integer", description = "how long to show it (default 5)" } }, "x", "y"), (e, c) =>
+            new("cursor_look", "Inspect exactly what is directly beneath the owner's real mouse cursor right now (app, window title, exact pixel and normalized 0..1000 coordinates, and the UI element name/type/bounds), AND send a sharp zoomed 0..1000 coordinate-grid image centered on the cursor. Always call this when the owner says 'this', 'here', 'under my cursor', 'what I am pointing at', or asks you to click/interact with their cursor.", Obj(new { radius = new { type = "integer", description = "crop half-size in pixels (default 220)" } }), async (e, c) =>
+            {
+                var spot = Vision.InspectCursor(k.Voice?.LastFrame);
+                if (spot == null) return "NOT DONE. Couldn't read the mouse cursor position.";
+                var rad = (int)Math.Clamp(e.Num("radius") ?? 220, 80, 500);
+                var sent = false;
+                if (k.Voice != null && await Vision.CaptureCursorZoom(rad, grid: k.Settings.Get("vision.grid", "true") != "false", c: c) is { } zoom)
+                    sent = await k.Voice.SendFrame(zoom);
+                var elDesc = spot.ElementName != null || spot.ElementKind != null
+                    ? $"Element under cursor: {spot.ElementKind ?? "control"} “{spot.ElementName ?? "(unnamed)"}” (bounds {spot.Ex},{spot.Ey} {spot.Ew}x{spot.Eh}px)."
+                    : "Element under cursor: no accessibility label (rely on the zoomed image).";
+                return $"Cursor is at pixel ({spot.X}, {spot.Y}) / screen normalized ({spot.NormX:0}, {spot.NormY:0}) in {spot.App} — “{spot.Title}”. {elDesc}" +
+                       (sent ? " A zoomed 0..1000 grid image centered on the cursor was just sent to your live feed; aim on it with screen_act(space='zoom', x=..., y=...)." : "");
+            }),
+            new("screen_zoom", "Capture a high-resolution zoomed crop with a 0..1000 coordinate grid around normalized (0..1000) screen coordinates and send it to live vision so you can inspect tiny icons, buttons, chess pieces, or small text accurately. Then call screen_act or point_at with space='zoom' using the grid numbers printed on the crop.", Obj(new { x = new { type = "number", description = "normalized 0..1000 X center" }, y = new { type = "number", description = "normalized 0..1000 Y center" }, radius = new { type = "integer", description = "crop half-size in pixels (default 220)" }, grid = new { type = "boolean", description = "overlay 0..1000 reference grid (default true)" } }, "x", "y"), async (e, c) =>
+            {
+                if (k.Voice == null) return "NOT DONE. Live voice vision isn't running.";
+                var nx = e.Num("x") ?? throw new ArgumentException("“x” is required.");
+                var ny = e.Num("y") ?? throw new ArgumentException("“y” is required.");
+                var rad = (int)Math.Clamp(e.Num("radius") ?? 220, 80, 500);
+                var grid = e.Bool("grid") ?? (k.Settings.Get("vision.grid", "true") != "false");
+                var mon = Vision.ActiveMonitor(Desk.Working()?.Handle);
+                var refFrame = k.Voice.LastFrame ?? new ScreenFrame([], mon.Left, mon.Top, mon.W, mon.H, DateTime.UtcNow, []);
+                var zoom = await Vision.CaptureZoom(refFrame, nx, ny, rad, grid: grid, c: c);
+                if (zoom == null) return "NOT DONE. Couldn't capture that zoomed area.";
+                var ok = await k.Voice.SendFrame(zoom);
+                return ok ? $"Zoomed view sent (covering pixels {zoom.Left},{zoom.Top} to {zoom.Left + zoom.Width},{zoom.Top + zoom.Height}{(grid ? ", with 0..1000 grid labels" : "")}). Read the target coordinates on this zoomed crop and call screen_act/point_at with space='zoom'." : "NOT DONE. Live vision session isn't connected.";
+            }),
+            new("point_at", "Guide mode: move NOVA's visual cursor and draw a temporary highlight mark (ring, box, arrow, underline, or spotlight) at normalized 0..1000 coordinates WITHOUT clicking or moving the owner's mouse. Pass space='zoom' if reading from the latest screen_zoom/cursor_look crop.", Obj(new { x = new { type = "number", description = "normalized 0..1000 center X" }, y = new { type = "number", description = "normalized 0..1000 center Y" }, w = new { type = "number", description = "optional normalized width (default 60)" }, h = new { type = "number", description = "optional normalized height (default 45)" }, space = new { type = "string", @enum = new[] { "screen", "zoom" } }, kind = new { type = "string", @enum = new[] { "ring", "box", "arrow", "underline", "spotlight" } }, label = S("short caption shown beside the highlight"), seconds = new { type = "integer", description = "how long to show it (default 5)" } }, "x", "y"), (e, c) =>
             {
                 var nx = e.Num("x") ?? throw new ArgumentException("“x” is required.");
                 var ny = e.Num("y") ?? throw new ArgumentException("“y” is required.");
                 var nw = e.Num("w") ?? 60; var nh = e.Num("h") ?? 45;
+                var space = (e.Str("space") ?? "screen").ToLowerInvariant();
                 var kind = e.Str("kind") ?? "ring"; var label = e.Str("label"); var secs = (int)Math.Clamp(e.Num("seconds") ?? 5, 1, 20);
                 var mon = Vision.ActiveMonitor(Desk.Working()?.Handle);
-                var refFrame = k.Voice?.LastFrame ?? new ScreenFrame([], mon.Left, mon.Top, mon.W, mon.H, DateTime.UtcNow, []);
+                ScreenFrame refFrame;
+                if (space == "zoom" && k.Voice?.LastZoom is { } z && (DateTime.UtcNow - z.At).TotalSeconds < 30) refFrame = z;
+                else refFrame = k.Voice?.LastFrame ?? new ScreenFrame([], mon.Left, mon.Top, mon.W, mon.H, DateTime.UtcNow, []);
                 var (bx, by, bw, bh) = refFrame.ToScreenBox(nx, ny, nw, nh);
-                return Act("overlay.show", new { x = bx, y = by, kind, label }, $"Point at {(label is { Length: > 0 } l ? l : "that spot")}", _ => { k.PointAt(bx, by, bw, bh, kind, label, secs); return Task.FromResult(new Outcome(true, label is { Length: > 0 } s ? $"Pointed to {s}." : "Pointed there.", true)); }, c);
+                return Act("overlay.show", new { x = bx, y = by, kind, label, space }, $"Point at {(label is { Length: > 0 } l ? l : "that spot")}", _ => { k.PointAt(bx, by, bw, bh, kind, label, secs); return Task.FromResult(new Outcome(true, label is { Length: > 0 } s ? $"Pointed to {s}." : "Pointed there.", true)); }, c);
             }),
             new("vision_mode", "Turn live screen watching on or off (for privacy or when the owner asks you to stop looking at / watch their screen).", Obj(new { on = new { type = "boolean" } }, "on"), (e, _) =>
             {
@@ -229,6 +287,69 @@ public static class Tools
             {
                 var p = Path.GetFullPath(Need(e, "path")); if (!Files.Roots(k).Any(r => p.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(r)) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))) return Task.FromResult("I only open files from the owner's own folders."); if (!HandsService.Openable(p)) return Task.FromResult("That kind of file can run code, so only the owner opens it.");
                 return Act("file.open", new { path = p }, $"Open {Path.GetFileName(p)}", t => k.Hands.OpenFile(p, t), c);
+            }),
+            new("file_read", "Read the text of a file (txt, md, json, csv, log, code) inside the owner's own folders (max 16 KB).", Obj(new { path = S("full path returned by file_find") }, "path"), (e, _) =>
+            {
+                run.Private = true;
+                var p = Path.GetFullPath(Need(e, "path"));
+                if (!Files.Roots(k).Any(r => p.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(r)) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))) return Task.FromResult("I only read files inside the owner's own folders.");
+                if (!File.Exists(p)) return Task.FromResult("That file doesn't exist.");
+                var ext = Path.GetExtension(p).ToLowerInvariant();
+                if (ext is ".bin" or ".exe" or ".dll" or ".db" or ".pfx" or ".key" or ".pem") return Task.FromResult("I don't read binary or secret files.");
+                var info = new FileInfo(p);
+                using var sr = new StreamReader(p);
+                var buf = new char[16384];
+                int n = sr.Read(buf, 0, buf.Length);
+                var body = new string(buf, 0, n);
+                return Task.FromResult(Wrap(Path.GetFileName(p), body + (info.Length > 16384 ? "\n…(truncated)" : "")));
+            }),
+            new("file_write", "Create or write a plain text file (txt, md, json, csv, notes) inside the owner's own folders. Never writes executables or scripts.", Obj(new { path = S("full path inside Documents/Desktop/Downloads/etc."), content = S("text content to write") }, "path", "content"), (e, c) =>
+            {
+                var p = Path.GetFullPath(Need(e, "path"));
+                if (!Files.Roots(k).Any(r => p.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(r)) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))) return Task.FromResult("I only write files inside the owner's own folders.");
+                var ext = Path.GetExtension(p).ToLowerInvariant();
+                if (ext is not (".txt" or ".md" or ".csv" or ".json" or ".log" or ".srt" or ".vtt")) return Task.FromResult("I only write plain text/document files (.txt, .md, .csv, .json, .log, .srt, .vtt).");
+                var content = e.Str("content") ?? "";
+                return Act("files.write", new { path = p, bytes = content.Length }, $"Write {Path.GetFileName(p)}", _ => { Directory.CreateDirectory(Path.GetDirectoryName(p)!); File.WriteAllText(p, content); return Task.FromResult(new Outcome(true, $"Saved {Path.GetFileName(p)}.", File.Exists(p))); }, c);
+            }),
+            new("clipboard", "Read or set the Windows clipboard text.", Obj(new { @do = new { type = "string", @enum = new[] { "read", "write" } }, text = S("required when do = write") }, "do"), (e, c) =>
+            {
+                var d = Need(e, "do");
+                if (d == "read") { run.Private = true; var t = SystemKit.ClipboardGet(); return Task.FromResult(t == null ? "NOT DONE. Clipboard was busy." : t.Length == 0 ? "Clipboard is empty." : Wrap("clipboard", t.Length > 4000 ? t[..4000] + "…" : t)); }
+                var val = Need(e, "text");
+                return Act("input.act", new { clipboard = true, chars = val.Length }, "Copy text to clipboard", _ => Task.FromResult(SystemKit.ClipboardSet(val) ? new Outcome(true, "Copied to clipboard.", true) : new Outcome(false, "Clipboard was busy.")), c, named: !run.Foreign && Onscreen.Wanted(run.Recent));
+            }),
+            new("brightness", "Read or change screen brightness (5 to 100 percent) on displays that support software control.", Obj(new { percent = new { type = "integer" }, change = new { type = "integer" } }), (e, c) =>
+            {
+                var cur = SystemKit.BrightnessGet();
+                if (e.Num("percent") == null && e.Num("change") == null) return Task.FromResult(cur is { } v ? $"Brightness is {v} percent." : "This display doesn't report software brightness.");
+                var target = (int)Math.Clamp(e.Num("percent") ?? (cur ?? 70) + (e.Num("change") ?? 0), 5, 100);
+                return Act("display.set", new { to = target }, $"Set brightness to {target}%", _ => Task.FromResult(SystemKit.BrightnessSet(target)), c, cur is { } was ? () => Task.FromResult(SystemKit.BrightnessSet(was)) : null);
+            }),
+            new("system_status", "Read live PC health: battery %, charging state, estimated minutes left, RAM used/total, and free space on C:.", Obj(new { }), (_, _) =>
+            {
+                var h = SystemKit.Health();
+                var freeGb = 0.0; try { freeGb = Math.Round(new DriveInfo("C").AvailableFreeSpace / 1073741824.0, 1); } catch (IOException) { }
+                var bat = h.HasBattery ? $"Battery {h.BatteryPercent}% ({(h.Charging ? "charging" : "on battery")}{(h.BatteryMinutesLeft > 0 ? $", ~{h.BatteryMinutesLeft} min left" : "")})" : "Desktop / no battery";
+                return Task.FromResult($"{bat}. RAM {h.RamPercent}% ({h.RamUsedGb}/{h.RamTotalGb} GB). C: drive {freeGb} GB free.");
+            }),
+            new("alarm", "Set, list, or cancel real persistent alarms in NOVA, or open the Windows Clock app. Never say you cannot set alarms.", Obj(new { @do = new { type = "string", @enum = new[] { "set", "list", "cancel", "open_clock" } }, when = S("e.g. '7:00 am', '12:07 am', 'in 15 minutes'"), label = S("optional alarm name") }, "do"), (e, c) =>
+            {
+                var d = Need(e, "do");
+                if (d == "open_clock") return Act("app.launch", new { app = "Clock" }, "Open Windows Clock", t => k.Hands.Open("Clock", t), c);
+                if (d == "list") { var w = k.Reminders.Waiting().Where(x => x.Kind == "wake").ToList(); return Task.FromResult(w.Count == 0 ? "No alarms set." : string.Join("; ", w.Select(x => $"{(x.Text.Length > 0 ? x.Text : "Alarm")} at {Phrase.Clock(x.At)} {Phrase.Day(x.At, k.Clock.Now)}"))); }
+                if (d == "cancel") { var w = k.Reminders.Waiting().Where(x => x.Kind == "wake").ToList(); if (w.Count == 0) return Task.FromResult("No alarms to cancel."); var pick = e.Str("label") is { Length: > 0 } q ? w.FirstOrDefault(x => x.Text.Contains(q, StringComparison.OrdinalIgnoreCase)) ?? w[0] : w[0]; return Act("task.write", new { cancel = pick.Id }, "Cancel alarm", _ => Task.FromResult(k.Reminders.Cancel(pick.Id) ? new Outcome(true, $"Cancelled alarm for {Phrase.Clock(pick.At)}.", true) : new Outcome(false, "Couldn't cancel that alarm.")), c); }
+                var whenStr = Need(e, "when");
+                var parsed = Assistant.When_(whenStr, "wake", k.Clock.Now) ?? Assistant.When_("at " + whenStr, "wake", k.Clock.Now) ?? throw new ArgumentException($"Couldn't parse alarm time “{whenStr}”.");
+                var name = e.Str("label") is { Length: > 0 } l ? l : "Alarm";
+                Reminder? made = null;
+                return Act("task.write", new { at = parsed.At, name, kind = "wake" }, $"Set alarm for {Phrase.Clock(parsed.At)}", _ => { made = k.Reminders.Add(parsed.At, name, "wake", lang); return Task.FromResult(new Outcome(true, $"Alarm set for {Phrase.Clock(parsed.At)} {Phrase.Day(parsed.At, k.Clock.Now)}.", true)); }, c, () => { k.Reminders.Cancel(made!.Id); return Task.FromResult(new Outcome(true, "")); });
+            }),
+            new("shell_run", "Run a PowerShell command for diagnostics, git, builds, or system tasks. Always asks the owner for explicit approval before executing.", Obj(new { command = S("PowerShell command to execute"), timeout = new { type = "integer", description = "timeout in seconds (default 20)" } }, "command"), (e, c) =>
+            {
+                var cmd = Need(e, "command");
+                var sec = (int)Math.Clamp(e.Num("timeout") ?? 20, 2, 60);
+                return Act("command.run", new { command = cmd }, $"Run command: {(cmd.Length > 70 ? cmd[..68] + "…" : cmd)}", t => SystemKit.RunShell(cmd, sec, t), c);
             }),
             new("remind", "Remind the owner of something at a time. It needs no matching task: use their own words.", Obj(new { about = S("what"), when = S("e.g. 'in 20 minutes' or 'tomorrow 5 pm'") }, "about", "when"), (e, c) =>
             {

@@ -22,12 +22,16 @@ public interface IVoice
     void Release() { }
     /// <summary>Stops talking through it; the window stays.</summary>
     void Pause() { }
-    /// <summary>The most recent screen frame streamed to live vision, for exact normalized-to-pixel mapping.</summary>
+    /// <summary>The most recent full-screen frame streamed to live vision, for exact normalized-to-pixel mapping.</summary>
     ScreenFrame? LastFrame => null;
+    /// <summary>The most recent zoomed crop frame sent to live vision (valid for ~20s), for exact space="zoom" mapping.</summary>
+    ScreenFrame? LastZoom => null;
     /// <summary>Requests an immediate fresh screen frame after an action so live vision sees the updated state right away.</summary>
     void PulseVision() { }
     /// <summary>Whether live screen streaming to Gemini Live is enabled.</summary>
     bool VisionOn { get => false; set { } }
+    /// <summary>Pushes an explicit screen/zoom frame into the active live vision session.</summary>
+    Task<bool> SendFrame(ScreenFrame frame) => Task.FromResult(false);
 }
 
 /// <summary>Everything that exists once. Each part can be tested alone; this only introduces them to each other.</summary>

@@ -64,7 +64,7 @@ public static class Devices
     }
 }
 
-public interface IMic : IDisposable { event Action<float[]>? Heard; void Start(); void Stop(); bool Running { get; } bool Echo { get; } string Name { get; } }
+public interface IMic : IDisposable { event Action<float[]>? Heard; void Start(); void Stop(); bool Running { get; } bool Echo { get; } bool Noise => false; string Name { get; } }
 
 /// <summary>The microphone at 16 kHz in 32 ms frames. Open only while listening is on, so Windows' own indicator tells the truth.</summary>
 public sealed class Mic(Func<string?> device) : IMic

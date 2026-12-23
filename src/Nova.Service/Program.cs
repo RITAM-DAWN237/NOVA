@@ -68,6 +68,27 @@ public sealed class Host : IDisposable
         });
         k.Parts.Finished += id => { if (id.StartsWith("mind.")) { k.Settings.Set("mind.size", id[5..], Origin.Owner); k.Local.Reload(); } k.Show(new("notice", [new Notice(Parts.Standard.First(p => p.Id == id).Name + " is ready.")], null, 8)); };
         k.On("audio", async _ => await Nova.Voice.Devices.List());
+        k.On("vision.cursor", _ => Task.FromResult<object?>(Vision.InspectCursor(k.Voice?.LastFrame)));
+        k.On("speaker.status", _ => Task.FromResult<object?>(k.Voice is Voice.Conversation cv ? cv.Speaker.Status() : new { modelInstalled = Voice.SpeakerId.ModelInstalled, enrolled = false, active = false }));
+        k.On("speaker.enroll", async a =>
+        {
+            if (k.Voice is not Voice.Conversation cv) throw new InvalidOperationException("Voice isn't running.");
+            var secs = Math.Clamp(a.Num("seconds") ?? 3.5, 1.5, 8.0);
+            var clip = await cv.RecordClip(secs, _stop.Token);
+            return cv.Speaker.Enroll(clip);
+        });
+        k.On("speaker.test", async a =>
+        {
+            if (k.Voice is not Voice.Conversation cv) throw new InvalidOperationException("Voice isn't running.");
+            var secs = Math.Clamp(a.Num("seconds") ?? 2.5, 1.0, 6.0);
+            var clip = await cv.RecordClip(secs, _stop.Token);
+            return cv.Speaker.Verify(clip);
+        });
+        k.On("speaker.clear", _ =>
+        {
+            if (k.Voice is Voice.Conversation cv) cv.Speaker.Clear();
+            return Done;
+        });
         k.Connectors ??= new(k);
         k.On("connectors", _ => Task.FromResult<object?>(k.Connectors.Report())); k.On("connectors.sync", async _ => { await k.Connectors.SyncAll(true, _stop.Token); return k.Connectors.Report(); });
         k.On("google.signin", async _ => await k.Connectors.Google.SignIn(u => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(u) { UseShellExecute = true }), _stop.Token)); k.On("google.signout", async _ => { await k.Connectors.Google.SignOut(_stop.Token); return new { ok = true }; });
@@ -163,6 +184,11 @@ public sealed class Host : IDisposable
         if (here && t >= r.Start && t < r.End) { var b = k.Briefer.Start(plan, issues, null, null); await k.Offer("brief." + day, Severity.Attention, b.Spoken, b.Scene, routine: true); }
         if (here && t >= r.End && t < r.End.AddHours(2)) { var done = k.Work.All(false).Where(x => x.Status == Core.Planning.Status.Done && x.Done?.LocalDateTime.Date == now.LocalDateTime.Date).ToList(); if (done.Count > 0 || plan.Outlooks.Count > 0) { var e = k.Briefer.Evening(plan, done); await k.Offer("evening." + day, Severity.Attention, e.Spoken, e.Scene, routine: true); } }
         if (!here) return;
+        var health = SystemKit.Health();
+        if (health.HasBattery && !health.Charging && health.BatteryPercent is > 0 and <= 20)
+            await k.Offer("health.battery." + (health.BatteryPercent / 5), health.BatteryPercent <= 10 ? Severity.Urgent : Severity.Attention, $"Battery is at {health.BatteryPercent} percent{(health.BatteryMinutesLeft > 0 ? $", about {health.BatteryMinutesLeft} minutes left" : "")}. Consider plugging in.", new("notice", [new Notice($"Battery {health.BatteryPercent}% — plug in soon.", "warn")], null, 12), again: TimeSpan.FromMinutes(25));
+        if (health.RamPercent >= 92)
+            await k.Offer("health.ram", Severity.Attention, $"Memory usage is high at {health.RamPercent} percent ({health.RamUsedGb} of {health.RamTotalGb} GB).", new("notice", [new Notice($"Memory at {health.RamPercent}% ({health.RamUsedGb}/{health.RamTotalGb} GB)", "warn")], null, 10), again: TimeSpan.FromMinutes(20));
         foreach (var i in issues.Where(i => i.Severity != Severity.Info).Take(2)) await k.Offer("issue." + i.Key, i.Severity, $"{i.What} {i.Why} {i.Recommend}", new("notice", [new Agenda([new(i.What, i.Critical is { } c && c > now ? "by " + Phrase.Day(c, now) : null, i.Recommend, i.Severity == Severity.Urgent ? "warn" : "normal")])], null, 14));
         if (k.Workflows.Habit() is { } habit) await k.Offer("habit." + string.Join("|", habit), Severity.Info, $"You often {Phrase.List(habit)} together. Say “when I say”, a phrase, and those steps, and I'll do them in one go.", null, again: TimeSpan.FromDays(30));
         if (now > k.TalkingUntil && k.Keeper.Consider(p, plan) is { } v) await Discipline(v);

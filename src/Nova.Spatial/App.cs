@@ -30,7 +30,7 @@ public sealed partial class App : IDisposable
     // ---- everything below belongs to the render thread ----
     Engine _e = null!; Words _t = null!; Score _s = null!; Oculus _eye = null!;
     readonly List<Panel> _panels = []; readonly Dictionary<string, Vector2> _kept = []; readonly List<double> _frames = [];
-    bool _still, _hidden, _mic, _wakeOn, _online, _greeted, _levelDemo, _preview; double _now, _demoAt, _speakTill, _exitAt, _askBy; int _demoSteps;
+    bool _still, _hidden, _mic, _vision, _wakeOn, _online, _greeted, _levelDemo, _preview; double _now, _demoAt, _speakTill, _exitAt, _askBy; int _demoSteps;
     string _heard = "", _said = "", _step = ""; float _capAge, _capTill, _levelTo, _histT; Spring _cap = new(0, 9, 1), _micDot = new(0, 9, 1);
     Scene? _waiting; (float, float, float, float)[] _rects = []; string[] _rectIds = [];
 

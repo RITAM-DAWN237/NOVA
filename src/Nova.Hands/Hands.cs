@@ -152,6 +152,110 @@ public sealed partial class HandsService(IPointer? pointer = null)
         finally { One.Release(); }
     }
 
+    static readonly Regex NoiseLabel = new(@"\b(button|btn|link|tab|menu\s*item|option|icon|text|field|box|area|checkbox|radio|row|item|card|toggle|chevron|dropdown|control|element)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    static readonly HashSet<string> GenericLabels = new(StringComparer.OrdinalIgnoreCase) { "here", "this", "there", "point", "spot", "target", "cursor", "screen", "canvas", "close", "menu", "more", "item", "button", "icon", "link", "area" };
+
+    /// <summary>Cleans trailing UI role words from a vision model's target label (e.g. "Play Bots button" -> "Play Bots").</summary>
+    public static string CleanLabel(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        var s = Regex.Replace(NoiseLabel.Replace(raw, " "), @"\s+", " ").Trim(' ', '"', '\'', '“', '”', '.', ',', '!', '?');
+        return s.Length < 2 || GenericLabels.Contains(s) ? "" : s;
+    }
+
+    /// <summary>
+    /// Refines an approximate vision coordinate (anchorX, anchorY) by snapping to the exact UI Automation control
+    /// or OCR text run inside <paramref name="window"/> that best matches <paramref name="rawLabel"/> and proximity.
+    /// </summary>
+    public async Task<Target?> SnapToLabel(nint window, int anchorX, int anchorY, string? rawLabel, CancellationToken c = default)
+    {
+        var label = CleanLabel(rawLabel);
+        if (label.Length == 0 || window == 0) return null;
+
+        // 1) Try UI Automation (exact pixel bounds for web/app buttons, links, tabs, menu items).
+        var uia = await Within(() =>
+        {
+            var found = Scan(window, label, fields: false, out _);
+            var req = Uia.Auto.CreateCacheRequest();
+            req.AddProperty(UIA_PropertyIds.UIA_NamePropertyId);
+            req.AddProperty(UIA_PropertyIds.UIA_BoundingRectanglePropertyId);
+            req.AddProperty(UIA_PropertyIds.UIA_IsOffscreenPropertyId);
+            req.AddProperty(UIA_PropertyIds.UIA_IsPasswordPropertyId);
+            try
+            {
+                var texts = Uia.Auto.ElementFromHandle(window).FindAllBuildCache(
+                    TreeScope.TreeScope_Descendants,
+                    Uia.Auto.CreateAndCondition(
+                        Uia.Auto.CreatePropertyCondition(UIA_PropertyIds.UIA_IsOffscreenPropertyId, false),
+                        Uia.Auto.CreatePropertyCondition(UIA_PropertyIds.UIA_ControlTypePropertyId, UIA_ControlTypeIds.UIA_TextControlTypeId)),
+                    req);
+                if (texts != null)
+                {
+                    for (int i = 0; i < Math.Min(texts.Length, 1200); i++)
+                    {
+                        var e = texts.GetElement(i);
+                        try
+                        {
+                            if (e.CachedIsPassword != 0) continue;
+                            var name = e.CachedName ?? "";
+                            if (name.Length is < 2 or > 120) continue;
+                            var s = Match.Score(label, name);
+                            if (s < .76) continue;
+                            var r = e.CachedBoundingRectangle;
+                            if (r.right - r.left < 4 || r.bottom - r.top < 4) continue;
+                            found.Add(new(name, "text", r.left, r.top, r.right - r.left, r.bottom - r.top, s * 0.96, "uia-text") { Element = e, Window = window });
+                        }
+                        catch (COMException) { }
+                    }
+                }
+            }
+            catch (COMException) { }
+            return found;
+        }, 1600, c) ?? [];
+
+        var best = PickClosest(uia, anchorX, anchorY);
+        if (best != null) return best;
+
+        // 2) Fallback: fast local OCR crop around the model's guessed point (catches custom canvas/shadow-DOM controls).
+        if (!Win.GetWindowRect(window, out var wr)) return null;
+        int left = Math.Max(wr.Left, anchorX - 420);
+        int top = Math.Max(wr.Top, anchorY - 300);
+        int right = Math.Min(wr.Right, anchorX + 420);
+        int bottom = Math.Min(wr.Bottom, anchorY + 300);
+        if (right - left < 40 || bottom - top < 40) return null;
+        try
+        {
+            var words = await Ocr.Read(new Box { Left = left, Top = top, Right = right, Bottom = bottom });
+            var want = Match.Norm(label).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var ocrHits = new List<Target>();
+            for (int i = 0; i + want.Length <= words.Count; i++)
+            {
+                var run = words.Skip(i).Take(want.Length).ToList();
+                if (run.Any(w => w.Line != run[0].Line)) continue;
+                var txt = string.Join(' ', run.Select(w => w.Text));
+                var s = Match.Score(label, txt);
+                if (s < .78) continue;
+                int x = run.Min(w => w.X), y = run.Min(w => w.Y);
+                ocrHits.Add(new(txt, "text", x, y, run.Max(w => w.X + w.W) - x, run.Max(w => w.Y + w.H) - y, s * 0.92, "ocr") { Window = window });
+            }
+            return PickClosest(ocrHits, anchorX, anchorY);
+        }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    static Target? PickClosest(List<Target> hits, int anchorX, int anchorY)
+    {
+        if (hits.Count == 0) return null;
+        double Dist(Target t) => Math.Sqrt(Math.Pow(t.Cx - anchorX, 2) + Math.Pow(t.Cy - anchorY, 2));
+        // Prefer high text match + close proximity; allow snapping up to 520 px for strong matches so vertical drift is fixed.
+        return hits
+            .Select(t => (Target: t, Dist: Dist(t)))
+            .Where(x => x.Dist <= 520 || x.Target.Score >= 0.93)
+            .OrderByDescending(x => x.Target.Score - Math.Min(x.Dist, 600) / 2200.0)
+            .Select(x => x.Target)
+            .FirstOrDefault();
+    }
+
     /// <summary>Clicks, right-clicks, double-clicks, or hovers at an exact physical screen coordinate inside a window.</summary>
     public async Task<Outcome> ClickAt(nint window, int x, int y, string action = "click", CancellationToken c = default)
     {
@@ -173,11 +277,12 @@ public sealed partial class HandsService(IPointer? pointer = null)
         if (pointer != null) { await Task.Delay(pointer.Move(x, y) + 30, c); if (action != "hover") pointer.Press(); }
         Win.GetCursorPos(out var home);
         if (action == "hover") { MoveMouse(p); await Task.Delay(250, c); }
+        else if (action == "move") { MoveMouse(p); await Task.Delay(80, c); }
         else if (action == "right_click") { SendMouse(p, 0x0008, 0x0010); await Task.Delay(200, c); }
         else if (action == "double_click") { SendMouse(p, 0x0002, 0x0004); await Task.Delay(60, c); SendMouse(p, 0x0002, 0x0004); await Task.Delay(120, c); Win.SetCursorPos(home.X, home.Y); }
         else { SendMouse(p, 0x0002, 0x0004); await Task.Delay(80, c); Win.SetCursorPos(home.X, home.Y); }
         _sight = null; pointer?.Clear();
-        return new(true, action switch { "hover" => $"Hovered at ({x}, {y}).", "right_click" => $"Right-clicked at ({x}, {y}).", "double_click" => $"Double-clicked at ({x}, {y}).", _ => $"Clicked at ({x}, {y})." }, true, new { x, y, action });
+        return new(true, action switch { "hover" => $"Hovered at ({x}, {y}).", "move" => $"Moved cursor to ({x}, {y}).", "right_click" => $"Right-clicked at ({x}, {y}).", "double_click" => $"Double-clicked at ({x}, {y}).", _ => $"Clicked at ({x}, {y})." }, true, new { x, y, action });
     }
 
     /// <summary>Scrolls the wheel at a specific screen point inside a window.</summary>
@@ -332,10 +437,12 @@ public sealed partial class HandsService(IPointer? pointer = null)
     static Win.INPUT MouseInput(int x, int y, uint flags)
     {
         int vx = Win.GetSystemMetrics(76), vy = Win.GetSystemMetrics(77), vw = Win.GetSystemMetrics(78), vh = Win.GetSystemMetrics(79);
-        return new() { Type = 0, M = new Win.MOUSEINPUT { X = (int)(((x - vx) * 65536L + vw / 2) / vw), Y = (int)(((y - vy) * 65536L + vh / 2) / vh), Flags = flags } };
+        int ax = Math.Clamp((int)Math.Round((x - vx) * 65535.0 / Math.Max(1, vw - 1)), 0, 65535);
+        int ay = Math.Clamp((int)Math.Round((y - vy) * 65535.0 / Math.Max(1, vh - 1)), 0, 65535);
+        return new() { Type = 0, M = new Win.MOUSEINPUT { X = ax, Y = ay, Flags = flags } };
     }
-    static void MoveMouse(Point p) => Win.SendInput(1, [MouseInput(p.X, p.Y, 0xC001)], Marshal.SizeOf<Win.INPUT>());
-    static void SendMouse(Point p, uint downFlag, uint upFlag) => Win.SendInput(3, [MouseInput(p.X, p.Y, 0xC001), MouseInput(p.X, p.Y, downFlag), MouseInput(p.X, p.Y, upFlag)], Marshal.SizeOf<Win.INPUT>());
+    static void MoveMouse(Point p) { Win.SetCursorPos(p.X, p.Y); Win.SendInput(1, [MouseInput(p.X, p.Y, 0xC001)], Marshal.SizeOf<Win.INPUT>()); }
+    static void SendMouse(Point p, uint downFlag, uint upFlag) { Win.SetCursorPos(p.X, p.Y); Win.SendInput(3, [MouseInput(p.X, p.Y, 0xC001), MouseInput(p.X, p.Y, downFlag), MouseInput(p.X, p.Y, upFlag)], Marshal.SizeOf<Win.INPUT>()); }
 
     static Point? FreePoint(Target t)
     {

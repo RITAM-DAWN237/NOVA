@@ -199,6 +199,7 @@ public sealed partial class App
             }
             case "level": _levelTo = Mo.Sat((float)(d.Num("v") ?? 0) * 1.4f); break;
             case "mic": _mic = d.Bool("open") == true; break;
+            case "vision": _vision = d.Bool("on") == true; break;
             case "caption":
             {
                 var t = d.Str("text") ?? ""; var more = d.Bool("more") == true; if (d.Str("who") == "owner") { _heard = more ? _heard + t : t; _said = ""; } else { _said = more ? _said + t : t; _step = ""; if (!more) _capAge = 0; }

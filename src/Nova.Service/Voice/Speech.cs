@@ -31,27 +31,66 @@ public sealed class Ears : IDisposable
     public Ears(bool denoise, float pause = .55f)
     {
         var v = new VadModelConfig { SampleRate = Mic.Rate, NumThreads = 1 }; v.SileroVad.Model = Where.Audio("silero_vad.onnx"); v.SileroVad.Threshold = .5f; v.SileroVad.MinSilenceDuration = .22f; _pause = pause; v.SileroVad.MinSpeechDuration = .1f; v.SileroVad.MaxSpeechDuration = 25; v.SileroVad.WindowSize = Mic.Frame; _vad = new(v, 40);
-        if (denoise) { var d = new OnlineSpeechDenoiserConfig(); d.Model.Gtcrn.Model = Where.Audio("gtcrn_simple.onnx"); d.Model.NumThreads = 1; _clean = new(d); }
+        if (denoise && File.Exists(Where.Audio("gtcrn_simple.onnx"))) { var d = new OnlineSpeechDenoiserConfig(); d.Model.Gtcrn.Model = Where.Audio("gtcrn_simple.onnx"); d.Model.NumThreads = 1; _clean = new(d); }
     }
 
     /// <summary>How readily the name is heard: more boost or a lower threshold wakes more easily, and more often by mistake. Set from the bench in tests/Nova.VoiceLab.</summary>
     public static float Boost = 2.0f, Sure = .10f;
 
-    public void EnableWake(bool on)
+    string? _customWake;
+    public void EnableWake(bool on, string? customPhrases = null)
     {
-        Wake = on; if (!on || _spot != null) return;
+        Wake = on;
+        var nextCustom = string.IsNullOrWhiteSpace(customPhrases) ? null : customPhrases.Trim();
+        if (on && _spot != null && nextCustom != _customWake)
+        {
+            _wake?.Dispose(); _wake = null; _spot.Dispose(); _spot = null;
+        }
+        _customWake = nextCustom;
+        if (!on || _spot != null) return;
         var c = new KeywordSpotterConfig { MaxActivePaths = 4, KeywordsScore = Boost, KeywordsThreshold = Sure }; c.FeatConfig.SampleRate = Mic.Rate; c.FeatConfig.FeatureDim = 80; c.ModelConfig.Transducer.Encoder = Where.Kws("encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"); c.ModelConfig.Transducer.Decoder = Where.Kws("decoder-epoch-12-avg-2-chunk-16-left-64.onnx"); c.ModelConfig.Transducer.Joiner = Where.Kws("joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"); c.ModelConfig.Tokens = Where.Kws("tokens.txt"); c.ModelConfig.NumThreads = 1;
         // The library reads the names once, from a file (handed over in memory they lose their accents), so the file is this moment's own.
-        var file = Path.Combine(Path.GetTempPath(), $"nova-names-{Guid.NewGuid():n}.txt"); File.WriteAllText(file, Names(), new UTF8Encoding(false)); c.KeywordsFile = file;
+        var file = Path.Combine(Path.GetTempPath(), $"nova-names-{Guid.NewGuid():n}.txt"); File.WriteAllText(file, Names(nextCustom), new UTF8Encoding(false)); c.KeywordsFile = file;
         try { _spot = new(c); _wake = _spot.CreateStream(); } finally { try { File.Delete(file); } catch (IOException) { } }
     }
-    /// <summary>Spellings of the name in the spotter's own word pieces, covering how people say it.</summary>
-    static string Names()
+    /// <summary>Spellings of the name in the spotter's own word pieces, covering how people say it plus any custom phrases.</summary>
+    static string Names(string? custom = null)
     {
         var known = File.ReadLines(Where.Kws("tokens.txt")).Select(l => l.Split(' ')[0]).ToHashSet();
         // Taken from what this model really hears across 15 voices, not from how the name is spelled.
-        string[] say = ["▁NO V A", "▁NO ▁VA", "▁NO V ER", "▁NO V AR", "▁NO VE", "▁NO VI", "▁NO ▁WA", "▁NO W A", "▁NOW ▁A", "▁KNOW V A", "▁KNOW ▁VA", "▁HE Y ▁NO V A", "▁HE Y ▁NO ▁VA", "▁HE Y ▁NO V ER"];
-        return string.Join('\n', say.Where(s => s.Split(' ').All(known.Contains)).Select(s => s + " @NOVA"));
+        List<string> say = ["▁NO V A", "▁NO ▁VA", "▁NO V ER", "▁NO V AR", "▁NO VE", "▁NO VI", "▁NO ▁WA", "▁NO W A", "▁NOW ▁A", "▁KNOW V A", "▁KNOW ▁VA", "▁HE Y ▁NO V A", "▁HE Y ▁NO ▁VA", "▁HE Y ▁NO V ER"];
+        if (!string.IsNullOrWhiteSpace(custom))
+        {
+            foreach (var raw in custom.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var pieces = TokenizeWake(raw, known);
+                if (pieces.Length > 0) say.Add(pieces);
+            }
+        }
+        return string.Join('\n', say.Where(s => s.Split(' ').All(known.Contains)).Distinct().Select(s => s + " @NOVA"));
+    }
+
+    static string TokenizeWake(string phrase, HashSet<string> known)
+    {
+        var result = new List<string>();
+        foreach (var word in phrase.ToUpperInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var rem = "▁" + word;
+            int idx = 0;
+            while (idx < rem.Length)
+            {
+                string? best = null;
+                for (int len = Math.Min(rem.Length - idx, 8); len >= 1; len--)
+                {
+                    var sub = rem.Substring(idx, len);
+                    if (known.Contains(sub)) { best = sub; break; }
+                }
+                if (best == null) return "";
+                result.Add(best);
+                idx += best.Length;
+            }
+        }
+        return string.Join(' ', result);
     }
 
     public void Hear(float[] frame)
@@ -81,10 +120,30 @@ public sealed record Heard(string Text, string Lang, double Ms);
 public sealed class Whisper(Settings settings) : IDisposable
 {
     readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(120) }; readonly SemaphoreSlim _gate = new(1); Process? _p; int _port; long _used;
-    static string Exe => Path.Combine(Paths.Models, "bin", "whisper", "Release", "whisper-server.exe"); static string Model => Path.Combine(Paths.Models, "asr", "ggml-large-v3-turbo-q5_0.bin");
-    public static bool Installed => File.Exists(Exe) && File.Exists(Model); public bool Running => _p is { HasExited: false };
+    static string? FindExe()
+    {
+        foreach (var rel in new[] { Path.Combine("bin", "whisper", "Release", "whisper-server.exe"), Path.Combine("bin", "whisper", "whisper-server.exe") })
+        {
+            var p = Path.Combine(Paths.Models, rel);
+            if (File.Exists(p)) return p;
+        }
+        return null;
+    }
+    static string? FindModel()
+    {
+        foreach (var name in new[] { "ggml-large-v3-turbo-q5_0.bin", "ggml-small-q5_1.bin", "ggml-base.bin", "ggml-base.en.bin", "ggml-tiny.bin", "ggml-tiny.en.bin" })
+        {
+            var p = Path.Combine(Paths.Models, "asr", name);
+            if (File.Exists(p)) return p;
+        }
+        var dir = Path.Combine(Paths.Models, "asr");
+        return Directory.Exists(dir) ? Directory.EnumerateFiles(dir, "ggml-*.bin").OrderBy(f => new FileInfo(f).Length).FirstOrDefault() : null;
+    }
+    static string Exe => FindExe() ?? Path.Combine(Paths.Models, "bin", "whisper", "Release", "whisper-server.exe");
+    static string Model => FindModel() ?? Path.Combine(Paths.Models, "asr", "ggml-base.bin");
+    public static bool Installed => FindExe() != null && FindModel() != null; public bool Running => _p is { HasExited: false };
     // Names the model would otherwise mishear. It is a hint to the recogniser, nothing more.
-    string Hint => "NOVA, GitHub, Blender, OBS, YouTube, thumbnail, sponsor, render, script. " + settings.Get("voice.words", "");
+    string Hint => "NOVA, নোভা, नोवा, GitHub, Blender, OBS, YouTube, thumbnail, sponsor, render, script. " + settings.Get("voice.words", "");
 
     public async Task Ready(CancellationToken c = default)
     {
@@ -101,17 +160,27 @@ public sealed class Whisper(Settings settings) : IDisposable
         finally { _gate.Release(); }
     }
 
+    public static string NormalizeLang(string? detected)
+    {
+        var l = (detected ?? "").Trim().ToLowerInvariant();
+        if (l is "en" or "english") return "en";
+        if (l is "bn" or "bengali" or "bangla") return "bn";
+        if (l is "hi" or "hindi") return "hi";
+        return l.StartsWith("bn") ? "bn" : l.StartsWith("hi") ? "hi" : l.StartsWith("en") ? "en" : "";
+    }
+
     public async Task<Heard> Read(float[] s, CancellationToken c = default)
     {
         var w = Stopwatch.StartNew(); await Ready(c); var (t, l) = await Once(s, "auto", c);
-        // Hindi is often taken for Urdu or a neighbour; this owner speaks English, Hindi and a mix of both.
-        if (l is not ("en" or "english" or "hi" or "hindi")) (t, l) = await Once(s, "hi", c);
-        _used = Environment.TickCount64; return new(Tidy(t), l.StartsWith("hi") ? "hi" : "en", w.Elapsed.TotalMilliseconds);
+        var norm = NormalizeLang(l);
+        // Hindi is often taken for Urdu or a neighbour; this owner speaks English, Hindi, Bengali, and Hinglish.
+        if (norm.Length == 0) { (t, l) = await Once(s, "hi", c); norm = "hi"; }
+        _used = Environment.TickCount64; return new(Tidy(t), norm, w.Elapsed.TotalMilliseconds);
     }
     /// <summary>What was said and when, for subtitles.</summary>
     public async Task<List<Nova.Service.Line>> Timed(float[] s, CancellationToken c = default)
     {
-        await Ready(c); var d = await Send(s, "auto", c); var l = d.Str("detected_language") ?? d.Str("language") ?? "en"; if (l is not ("en" or "english" or "hi" or "hindi")) d = await Send(s, "hi", c); _used = Environment.TickCount64;
+        await Ready(c); var d = await Send(s, "auto", c); var l = NormalizeLang(d.Str("detected_language") ?? d.Str("language") ?? "en"); if (l.Length == 0) d = await Send(s, "hi", c); _used = Environment.TickCount64;
         if (!d.TryGetProperty("segments", out var g)) return []; var made = new List<Nova.Service.Line>();
         // A segment that doesn't begin with a space continues the word before it, so the two belong together.
         foreach (var x in g.EnumerateArray()) { var t = x.Str("text") ?? ""; if (made.Count > 0 && t.Length > 0 && !char.IsWhiteSpace(t[0])) made[^1] = made[^1] with { To = x.Num("end") ?? made[^1].To, Text = made[^1].Text + t }; else made.Add(new(x.Num("start") ?? 0, x.Num("end") ?? 0, t)); }
@@ -129,8 +198,8 @@ public sealed class Whisper(Settings settings) : IDisposable
     /// <summary>Drops the phrases Whisper invents from silence, and repairs the ways it spells the name.</summary>
     public static string Tidy(string t)
     {
-        t = Regex.Replace(t, @"\[[^\]]*\]|\([^)]*\)|♪", "").ReplaceLineEndings(" "); t = Regex.Replace(t, @"\s+", " ").Trim(); if (Regex.IsMatch(t, @"^(thank you( for watching| very much)?|thanks for watching|bye|you|\.+|please subscribe.*|subtitles by.*|धन्यवाद|सब्सक्राइब.*)[.! ।]*$", RegexOptions.IgnoreCase)) return "";
-        return Regex.Replace(t, @"\b(no+v+a+h?|no+w+a+|knova)\b|नोवा|नोव्हा|नोव", "NOVA", RegexOptions.IgnoreCase);
+        t = Regex.Replace(t, @"\[[^\]]*\]|\([^)]*\)|♪", "").ReplaceLineEndings(" "); t = Regex.Replace(t, @"\s+", " ").Trim(); if (Regex.IsMatch(t, @"^(thank you( for watching| very much)?|thanks for watching|bye|you|\.+|please subscribe.*|subtitles by.*|धन्यवाद|सब्सक्राइब.*|ধন্যবাদ|সাবস্ক্রাইব.*)[.! ।]*$", RegexOptions.IgnoreCase)) return "";
+        return Regex.Replace(t, @"\b(no+v+a+h?|no+w+a+|knova)\b|नोवा|नोव्हा|नोव|নোভা", "NOVA", RegexOptions.IgnoreCase);
     }
     public void Trim(TimeSpan idle) { if (Running && Environment.TickCount64 - _used > idle.TotalMilliseconds) Stop(); }
     public void Stop() { var p = _p; _p = null; if (p is { HasExited: false }) { p.Kill(); p.WaitForExit(3000); } p?.Dispose(); }
