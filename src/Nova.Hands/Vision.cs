@@ -215,7 +215,7 @@ public static class Vision
             int gx = (int)Math.Round(n / 1000.0 * (w - 1));
             int gy = (int)Math.Round(n / 1000.0 * (h - 1));
             bool major = n % 200 == 0 || n == 500;
-            float alpha = major ? 0.36f : 0.20f;
+            float alpha = major ? 0.24f : 0.13f;
             for (int y = 0; y < h; y++) BlendPixel(px, w, h, gx, y, 255, 215, 80, alpha);
             for (int x = 0; x < w; x++) BlendPixel(px, w, h, x, gy, 255, 215, 80, alpha);
             var txt = n.ToString();

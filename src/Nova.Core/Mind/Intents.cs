@@ -85,7 +85,7 @@ public static class Router
     const string N = @"\d+|five|ten|fifteen|twenty|thirty|das|paanch|bees|दस|पांच|पाँच";
     static readonly (string Name, Regex Rx)[] Rules = Daily.First.Concat(new (string, string)[]
     {
-        ("terminate", @"^(?:please )?(?:terminate(?: (?:yourself|nova|the app|app|application|everything))?|shut ?down (?:yourself|nova|the app|app|application)|(?:quit|exit|close|kill|power down) (?:yourself|nova|the app|app|application)|nova (?:terminate|shut ?down|quit|exit|close|band karo|band kar do)|poora band karo|पूरी तरह बंद(?: करो| कर दो)?|नोवा (?:टर्मिनेट|बंद)(?: करो| कर दो)?|टर्मिनेट(?: करो| कर दो)?)[.!।]*$"),
+        ("terminate", @"^(?:(?:ok(?:ay)?|hey|alright|please|nova)[, .!?।]+)*(?:sleep|go to sleep|get out|termina(?:te|r)(?: (?:yourself|nova|the app|app|application|everything))?|shut ?down (?:yourself|nova|the app|app|application)|(?:quit|exit|close|kill|power down) (?:yourself|nova|the app|app|application)|nova (?:terminate|terminar|shut ?down|quit|exit|close|sleep|get out|band karo|band kar do)|poora band karo|so ja(?:o|na)?|nikal jao|bahar niklo|पूरी तरह बंद(?: करो| कर दो)?|नोवा (?:टर्मिनेट|बंद|सो जाओ|निकल जाओ)(?: करो| कर दो)?|टर्मिनेट(?: करो| कर दो)?|सो जा(?:ओ|ना)?|निकल जाओ|बाहर निकलो)(?:[, .!?।]+(?:now|please|nova))*[.!।?]*$"),
         ("settings.open", @"^(open |show |go to )?(your |nova('s)? |the )?(settings|preferences|options|control cent(er|re))( kholo| khol do)?[.!]*$|^(सेटिंग्स?|सेटिंग) (खोलो|खोल दो)[.!]*$"),
         ("stop", @"^(stop[.,]? stop.{0,12}|stop talking|stop|stop it|stop everything|abort|freeze|ruko|ruk jao|ruk ja|bas|bas karo|रुको|रुक जाओ|बस|बस करो)[.!]*$"),
         ("resume", @"^(resume|you can continue|start working again|phir se shuru karo)[.!]*$"),
@@ -142,7 +142,7 @@ public static class Router
         ("knowledge", @"^(tell me about|who (is|was|are)|what (is|are|was)( an?| the)?|explain|define)\s+(?<topic>.+?)[?.!]*$|^(?<topic>.+?) (kaun (hai|the|tha|thi)|kya (hai|hota hai|hoti hai)|ke baare mein batao|ke bare me batao|कौन (है|थे|था|थी)|क्या (है|होता है|होती है)|के बारे में बताओ)[?.!।]*$"),
     }).Select(r => (r.Item1, new Regex(r.Item2.Normalize(), O))).ToArray();
 
-    static readonly Regex Wake = new(@"^\s*(hey|ok|okay|hi|arre|sun|suno|अरे|सुनो)?[ ,]*(?:(nova|noova|नोवा|नोव्हा)(?!\w)[ ,.!:।]*)+", O);
+    static readonly Regex Wake = new(@"^\s*(?:(?:hey|ok|okay|hi|arre|sun|suno|अरे|सुनो|হেই)[, .!?।]+)*(?:(?:nova|noova|नोवा|नोव्हा|নোভা|wake\s+up|are\s+you\s+there)(?!\w)[ ,.!?।:]*)+", O);
     static readonly Regex Chain = new(@"(?<!\w)(and then|then|after that|aur phir|uske baad|और फिर|उसके बाद)(?!\w)", O);
     static readonly Regex Join = new(@"(?<!\w)(and|aur|और)(?!\w)", O);
     static readonly HashSet<string> HinglishWords = ["hai", "karo", "kar", "kya", "mujhe", "mera", "meri", "kholo", "khol", "ka", "ki", "ke", "ko", "aaj", "kal", "batao", "nahi", "haan", "aur", "mein", "yaad", "kaun", "kahan", "kitna", "raha", "gaya", "gayi", "abhi", "tum", "bhai", "dikhao", "wala", "wali", "chahiye", "dena", "lagao", "band", "ruko", "ruk", "jao", "bas", "chup", "raho"];

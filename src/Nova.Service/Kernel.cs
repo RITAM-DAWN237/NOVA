@@ -30,8 +30,12 @@ public interface IVoice
     void PulseVision() { }
     /// <summary>Whether live screen streaming to Gemini Live is enabled.</summary>
     bool VisionOn { get => false; set { } }
+    /// <summary>Whether live webcam streaming to Gemini Live is enabled.</summary>
+    bool CameraOn { get => false; set { } }
     /// <summary>Pushes an explicit screen/zoom frame into the active live vision session.</summary>
     Task<bool> SendFrame(ScreenFrame frame) => Task.FromResult(false);
+    /// <summary>Pushes a raw JPEG frame (e.g. from the webcam) into the active live vision session.</summary>
+    Task<bool> SendJpeg(byte[] jpeg) => Task.FromResult(false);
 }
 
 /// <summary>Everything that exists once. Each part can be tested alone; this only introduces them to each other.</summary>
@@ -64,6 +68,7 @@ public sealed class Kernel : IDisposable
     public Chats Chats { get; }
     public Workflows Workflows { get; }
     public Reminders Reminders { get; }
+    public CameraService Camera { get; }
     /// <summary>How many of NOVA's own windows can be closed right now, as the screen reports it; -1 when it doesn't say.</summary>
     public int Panels { get; set; } = -1;
     public Connectors? Connectors { get; set; }
@@ -75,6 +80,8 @@ public sealed class Kernel : IDisposable
     public DateTimeOffset TalkingUntil { get; set; }
     /// <summary>When NOVA itself last pressed or typed, so its own input isn't mistaken for the owner's presence.</summary>
     public DateTimeOffset ActedAt { get; set; }
+    /// <summary>Exact screen box most recently highlighted by point_at, so a follow-up "open it / click it" hits 0-pixel-exact.</summary>
+    public (nint Window, int X, int Y, int W, int H, string Label, DateTime At)? LastPointed { get; set; }
     readonly Dictionary<string, Func<JsonElement, Task<object?>>> _calls = [];
 
     public Kernel(string data, IClock? clock = null, Func<Kernel, IEnumerable<IMind>>? minds = null)
@@ -84,7 +91,7 @@ public sealed class Kernel : IDisposable
         Briefer = new(Settings, Db, Clock); Attention = new(Db, Settings, Clock); Keeper = new(Settings, Attention, Clock); Predictor = new(Memory); Secrets = new(Path.Combine(data, "secrets")); Usage = new(Db, Settings, Clock);
         if (Settings.Get("models.folder") is { Length: > 0 } models && Directory.Exists(models)) Paths.Models = models; Cloud = new(Settings, Secrets, Usage); Local = new(Settings); Local.Loading += () => { if (Clock.Now < TalkingUntil) Core("step", "Loading the local model"); }; Cortex = new(minds?.Invoke(this) ?? [Local, Cloud], Settings, Usage);
         Pipe = new(Handle); Pipe.Failed += (w, e) => Log.Error("pipe " + w, e); Events.Failed += (w, e) => Log.Error("event " + w, e);
-        Hands = new(new PipePointer(Pipe)); Assistant = new(this); Explainer = new(this); Chats = new(this); Workflows = new(this); Reminders = new(this); MoreTools.AddRange(Chats.Tools());
+        Hands = new(new PipePointer(Pipe)); Assistant = new(this); Explainer = new(this); Chats = new(this); Workflows = new(this); Reminders = new(this); Camera = new(this); MoreTools.AddRange(Chats.Tools());
     }
 
     sealed class PipePointer(PipeServer pipe) : IPointer
@@ -135,5 +142,5 @@ public sealed class Kernel : IDisposable
     public void On(string method, Func<JsonElement, Task<object?>> f) => _calls[method] = f;
     async Task<object?> Handle(string method, JsonElement a) => _calls.TryGetValue(method, out var f) ? await f(a) : throw new KeyNotFoundException($"Unknown request “{method}”.");
 
-    public void Dispose() { Pipe.Dispose(); Local.Dispose(); Db.Dispose(); }
+    public void Dispose() { Camera.Dispose(); Pipe.Dispose(); Local.Dispose(); Db.Dispose(); }
 }

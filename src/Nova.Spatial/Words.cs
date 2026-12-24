@@ -18,7 +18,7 @@ public sealed record Block(ID3D11ShaderResourceView View, ID3D11Texture2D Textur
 public sealed class Words : IDisposable
 {
     public const float Pad = 14, Super = 2;
-    readonly Engine _e; readonly IDWriteFactory5 _dw; readonly ID2D1Factory1 _f; readonly ID2D1Device _dev; readonly ID2D1DeviceContext _dc; readonly IDWriteFontCollection1 _fonts; readonly string _ox, _anek, _icons; readonly Dictionary<string, Block> _cache = []; readonly Dictionary<string, (ID3D11ShaderResourceView, float)> _pics = [];
+    readonly Engine _e; readonly IDWriteFactory5 _dw; readonly ID2D1Factory1 _f; readonly ID2D1Device _dev; readonly ID2D1DeviceContext _dc; readonly IDWriteFontCollection1 _fonts; readonly string _ox, _anek, _icons; readonly Dictionary<string, Block> _cache = []; readonly Dictionary<string, (ID3D11ShaderResourceView, float)> _pics = []; readonly Dictionary<string, (ID3D11ShaderResourceView View, ID3D11Texture2D Tex, int W, int H)> _livePics = [];
     public Type Type { get; set; } = Type.Futuristic;
 
     // Windows 10 has no Fluent icons. Its own set uses the same numbers for all but one of ours.
@@ -92,5 +92,23 @@ public sealed class Words : IDisposable
         }
         catch (Exception e) { Log.Error("picture", e); return null; }
     }
-    public void Dispose() { foreach (var b in _cache.Values) { b.View.Dispose(); b.Texture.Dispose(); } foreach (var p in _pics.Values) p.Item1.Dispose(); _fonts.Dispose(); _dc.Dispose(); _dev.Dispose(); _f.Dispose(); _dw.Dispose(); }
+    /// <summary>Updates a live preview texture directly from raw BGRA8 pixels via UpdateSubresource (zero JPEG decode, zero allocation churn).</summary>
+    public ID3D11ShaderResourceView? LivePixels(string key, byte[] bgra, int w, int h)
+    {
+        if (w <= 0 || h <= 0 || bgra.Length < w * h * 4) return null;
+        if (!_livePics.TryGetValue(key, out var entry) || entry.W != w || entry.H != h)
+        {
+            if (entry.View != null) { entry.View.Dispose(); entry.Tex.Dispose(); }
+            var t = _e.D.CreateTexture2D(new Texture2DDescription(Format.B8G8R8A8_UNorm, (uint)w, (uint)h, 1, 1, BindFlags.ShaderResource));
+            var v = _e.D.CreateShaderResourceView(t);
+            entry = (v, t, w, h);
+            _livePics[key] = entry;
+        }
+        _e.D.ImmediateContext.UpdateSubresource(bgra, entry.Tex, 0, (uint)(w * 4));
+        return entry.View;
+    }
+    public ID3D11ShaderResourceView? GetLivePicture(string key) => _livePics.TryGetValue(key, out var p) ? p.View : null;
+    public void DropLivePicture(string key) { if (_livePics.Remove(key, out var old)) { old.View.Dispose(); old.Tex.Dispose(); } }
+
+    public void Dispose() { foreach (var b in _cache.Values) { b.View.Dispose(); b.Texture.Dispose(); } foreach (var p in _pics.Values) p.Item1.Dispose(); foreach (var l in _livePics.Values) { l.View.Dispose(); l.Tex.Dispose(); } _fonts.Dispose(); _dc.Dispose(); _dev.Dispose(); _f.Dispose(); _dw.Dispose(); }
 }

@@ -25,7 +25,7 @@ public sealed class Ears : IDisposable
 {
     readonly VoiceActivityDetector _vad; readonly OnlineSpeechDenoiser? _clean; KeywordSpotter? _spot; OnlineStream? _wake; bool _was; readonly List<float> _keep = []; int _hot, _quiet; readonly float _pause; readonly List<float> _past = []; int _from = -1;
     /// <summary>Started: speech is certain. Paused: a short gap, worth starting recognition on. Resumed: the gap wasn't the end. Finished: the turn is over.</summary>
-    public event Action? Started; public event Action<float[]>? Paused; public event Action? Resumed; public event Action<float[]>? Finished; public event Action? Woken; public bool Wake { get; private set; }
+    public event Action? Started; public event Action<float[]>? Paused; public event Action? Resumed; public event Action<float[]>? Finished; public event Action? Woken; public bool Wake { get; private set; } public string LastKeyword { get; private set; } = "";
 
     /// <param name="pause">Silence that ends a turn. Shorter feels quicker but cuts people off.</param>
     public Ears(bool denoise, float pause = .55f)
@@ -58,16 +58,24 @@ public sealed class Ears : IDisposable
     {
         var known = File.ReadLines(Where.Kws("tokens.txt")).Select(l => l.Split(' ')[0]).ToHashSet();
         // Taken from what this model really hears across 15 voices, not from how the name is spelled.
-        List<string> say = ["▁NO V A", "▁NO ▁VA", "▁NO V ER", "▁NO V AR", "▁NO VE", "▁NO VI", "▁NO ▁WA", "▁NO W A", "▁NOW ▁A", "▁KNOW V A", "▁KNOW ▁VA", "▁HE Y ▁NO V A", "▁HE Y ▁NO ▁VA", "▁HE Y ▁NO V ER"];
+        List<(string Tokens, string Tag)> say =
+        [
+            ("▁NO V A", "@NOVA"), ("▁NO ▁VA", "@NOVA"), ("▁NO V ER", "@NOVA"), ("▁NO V AR", "@NOVA"),
+            ("▁NO VE", "@NOVA"), ("▁NO VI", "@NOVA"), ("▁NO ▁WA", "@NOVA"), ("▁NO W A", "@NOVA"),
+            ("▁NOW ▁A", "@NOVA"), ("▁KNOW V A", "@NOVA"), ("▁KNOW ▁VA", "@NOVA"),
+            ("▁HE Y ▁NO V A", "@NOVA"), ("▁HE Y ▁NO ▁VA", "@NOVA"), ("▁HE Y ▁NO V ER", "@NOVA"),
+            ("▁WA KE ▁UP", "@WAKE_UP"), ("▁W A KE ▁UP", "@WAKE_UP"),
+            ("▁ARE ▁YOU ▁THERE", "@ARE_YOU_THERE"),
+        ];
         if (!string.IsNullOrWhiteSpace(custom))
         {
             foreach (var raw in custom.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
                 var pieces = TokenizeWake(raw, known);
-                if (pieces.Length > 0) say.Add(pieces);
+                if (pieces.Length > 0) say.Add((pieces, "@CUSTOM"));
             }
         }
-        return string.Join('\n', say.Where(s => s.Split(' ').All(known.Contains)).Distinct().Select(s => s + " @NOVA"));
+        return string.Join('\n', say.Where(x => x.Tokens.Split(' ').All(known.Contains)).GroupBy(x => x.Tokens).Select(g => g.Key + " " + g.First().Tag));
     }
 
     static string TokenizeWake(string phrase, HashSet<string> known)
@@ -99,7 +107,7 @@ public sealed class Ears : IDisposable
         if (Wake && _spot != null && _wake != null)
         {
             _wake.AcceptWaveform(Mic.Rate, frame);
-            while (_spot.IsReady(_wake)) { _spot.Decode(_wake); if (_spot.GetResult(_wake).Keyword.Length > 0) { _spot.Reset(_wake); Woken?.Invoke(); } }
+            while (_spot.IsReady(_wake)) { _spot.Decode(_wake); var kw = _spot.GetResult(_wake).Keyword; if (kw.Length > 0) { LastKeyword = kw; _spot.Reset(_wake); Woken?.Invoke(); } }
         }
         _vad.AcceptWaveform(frame); while (!_vad.IsEmpty()) _vad.Pop(); var now = _vad.IsSpeechDetected(); _past.AddRange(frame);
         if (now && !_was) { if (_from < 0) _from = Math.Max(0, _past.Count - Mic.Rate * 55 / 100); else if (_quiet > 0) Resumed?.Invoke(); _quiet = 0; } // the detector needs a moment, so reach back for the first word

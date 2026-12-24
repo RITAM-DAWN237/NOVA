@@ -23,13 +23,54 @@ public sealed class Conversation : IVoice, IDisposable
     Ears? _ears; LiveSession? _live; readonly BlockingCollection<float[]> _frames = new(400); CancellationTokenSource _turn = new(); CancellationTokenSource _say = new(); readonly SemaphoreSlim _mouth = new(1), _door = new(1), _visionWake = new(0); readonly Timer _tick;
     volatile ScreenFrame? _frame, _zoom; byte[]? _thumb; int _pulse; DateTime _frameAt; bool _visionLive;
     (int X, int Y)? _lastCursor; nint _lastWin;
-    DateTime _again; int _tries; DateTime _until, _rest, _wokeAt, _speechAt, _heardAt, _greetedAt; string _said = "", _heard = "", _why = ""; volatile bool _wake, _wokenNow, _named, _replying, _busy, _gone, _liveConnecting; float _echo; Run _run = new(); readonly Continuity _thread = new(); readonly Queue<(string Stage, double Ms)> _lat = new(); long _levelAt;
+    DateTime _again; int _tries; DateTime _until, _rest, _wokeAt, _speechAt, _heardAt, _greetedAt, _speakStartedAt, _thinkingSince, _lastAudioOutAt, _lastNovaAt; string _said = "", _heard = "", _why = "", _lastNovaSaid = ""; volatile bool _wake, _wokenNow, _named, _replying, _busy, _gone, _liveConnecting; float _echo, _lastMicRms; Run _run = new(); readonly Continuity _thread = new(); readonly Queue<(string Stage, double Ms)> _lat = new(); readonly Dictionary<string, DateTime> _recentCalls = []; readonly HashSet<string> _turnCalls = new(StringComparer.OrdinalIgnoreCase); readonly Lock _callGate = new(); int _turnToolCount; long _levelAt;
     string TimeGreeting() => $"{k.Briefer.Hello(k.Clock.Now)}, {k.Settings.Get("address", "sir")}.";
+
+    /// <summary>Detects when room echo causes Gemini Live to transcribe NOVA's own recent reply as owner speech.</summary>
+    public static bool IsSelfEcho(string heard, string lastNovaSaid, TimeSpan sinceSpoken)
+    {
+        if (sinceSpoken > TimeSpan.FromSeconds(8) || string.IsNullOrWhiteSpace(heard) || string.IsNullOrWhiteSpace(lastNovaSaid)) return false;
+        var h = Regex.Replace(heard.ToLowerInvariant(), @"[^\p{L}\p{M}\p{N}\s]+", " ").Trim();
+        var s = Regex.Replace(lastNovaSaid.ToLowerInvariant(), @"[^\p{L}\p{M}\p{N}\s]+", " ").Trim();
+        if (h.Length < 4 || s.Length < 4) return false;
+        if (s.Contains(h) || h.Contains(s)) return true;
+        var hw = h.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet();
+        var sw = s.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet();
+        if (hw.Count < 3) return false;
+        int overlap = hw.Count(sw.Contains);
+        return overlap / (double)hw.Count >= 0.72;
+    }
+
+    static readonly HashSet<string> DedupeTools = new(StringComparer.OrdinalIgnoreCase) { "window", "app_open", "page_open", "web_search", "screen_act", "type_text", "press_keys", "press", "point_at" };
+
+    /// <summary>Checks whether the exact same tool call was just executed moments ago (prevents runaway loops and double close_tab / spam typing).</summary>
+    public static bool IsDuplicateCall(Dictionary<string, DateTime> cache, string tool, string argsKey, DateTime now, double windowSeconds = 0)
+    {
+        if (!DedupeTools.Contains(tool)) return false;
+        if (windowSeconds <= 0) windowSeconds = tool.ToLowerInvariant() is "type_text" or "press_keys" or "window" or "app_open" ? 6.0 : 3.0;
+        var key = tool.ToLowerInvariant() + ":" + argsKey.Trim().ToLowerInvariant();
+        foreach (var stale in cache.Where(kv => (now - kv.Value).TotalSeconds > 20).Select(kv => kv.Key).ToList()) cache.Remove(stale);
+        if (cache.TryGetValue(key, out var last) && (now - last).TotalSeconds < windowSeconds) return true;
+        cache[key] = now;
+        return false;
+    }
     public Talk State { get; private set; } = Talk.Off; public string Provider => _live?.Open == true ? "gemini-live" : "local";
     public ScreenFrame? LastFrame => _frame;
     public ScreenFrame? LastZoom => _zoom;
     public bool VisionOn { get => k.Settings.Get("vision.live", "true") != "false"; set { k.Settings.Set("vision.live", value ? "true" : "false", Origin.Owner); if (!value) { _frame = null; _zoom = null; _thumb = null; _lastCursor = null; _lastWin = 0; SetVisionLive(false); } else PulseVision(); } }
-    public void PulseVision() { Interlocked.Exchange(ref _pulse, 1); _frameAt = DateTime.MinValue; if (_visionWake.CurrentCount == 0) _visionWake.Release(); }
+    public bool CameraOn { get => k.Camera.Open; set { if (!value) { k.Camera.Stop(); PulseVision(); } else _ = Task.Run(async () => { await k.Camera.Start(); PulseVision(); }); } }
+    public async Task<bool> SendJpeg(byte[] jpeg) { if (_live is not { Open: true } l) return false; await l.See(jpeg); return true; }
+    public void PulseVision()
+    {
+        Interlocked.Exchange(ref _pulse, 1);
+        _frameAt = DateTime.MinValue;
+        if (_visionWake.CurrentCount == 0) _visionWake.Release();
+        // Follow-up capture ~1.6s later catches web pages that were still loading blank white right after clicking/opening.
+        _ = Task.Delay(1600).ContinueWith(_ =>
+        {
+            if (!_gone && _live?.Open == true) { Interlocked.Exchange(ref _pulse, 1); if (_visionWake.CurrentCount == 0) _visionWake.Release(); }
+        }, TaskScheduler.Default);
+    }
     public async Task<bool> SendFrame(ScreenFrame frame) { if (_live is not { Open: true } l) return false; if (frame.IsZoom) _zoom = frame; else _frame = frame; await l.See(frame.Jpeg); return true; }
     void SetVisionLive(bool on) { if (_visionLive == on) return; _visionLive = on; k.Pipe.Broadcast("vision", new { on }); }
 
@@ -54,26 +95,44 @@ public sealed class Conversation : IVoice, IDisposable
             {
                 await _visionWake.WaitAsync(650);
                 if (_gone) break;
-                if (_live is not { Open: true } l || State is not (Talk.Listening or Talk.Thinking or Talk.Speaking) || !VisionOn) { SetVisionLive(false); continue; }
-                if (k.Attention.Mode(k.Presence).Mode is Quiet.Recording or Quiet.Privacy or Quiet.Meeting) { SetVisionLive(false); continue; }
+                if (_live is not { Open: true } l || State is not (Talk.Listening or Talk.Thinking or Talk.Speaking) || (!VisionOn && !k.Camera.Open)) { SetVisionLive(false); continue; }
+                if (k.Attention.Mode(k.Presence).Mode is Quiet.Recording or Quiet.Privacy or Quiet.Meeting) { SetVisionLive(false); if (k.Camera.Open && k.Attention.Mode(k.Presence).Mode is Quiet.Recording or Quiet.Privacy) k.Camera.Stop(); continue; }
                 SetVisionLive(true);
                 var forced = Interlocked.Exchange(ref _pulse, 0) == 1;
-                if (forced) await Task.Delay(180);
+                var elapsed = (DateTime.UtcNow - _frameAt).TotalSeconds;
+                // Avoid spamming JPEGs during short speech bursts or tool calls, while still refreshing if stale.
+                if (!forced && (_calling || (State == Talk.Speaking && elapsed < 4.0))) continue;
+                if (k.Camera.Open)
+                {
+                    if (!forced && elapsed < 1.3) continue;
+                    var camJpeg = await k.Camera.CaptureFrame(maxDim: 800, quality: 0.72);
+                    if (camJpeg == null || _gone || _live != l || !l.Open) continue;
+                    _frameAt = DateTime.UtcNow;
+                    await l.See(camJpeg);
+                    continue;
+                }
+                if (forced) await Task.Delay(320);
                 if (_gone || _live != l || !l.Open) continue;
                 var win = Desk.Working()?.Handle ?? 0;
                 var cur = Vision.CursorPos();
-                var curMoved = cur is { } c1 && (_lastCursor is not { } c0 || Math.Abs(c1.X - c0.X) + Math.Abs(c1.Y - c0.Y) >= 18);
+                var curMoved = cur is { } c1 && (_lastCursor is not { } c0 || Math.Abs(c1.X - c0.X) + Math.Abs(c1.Y - c0.Y) >= 40) && elapsed >= 2.0;
                 var winChanged = win != _lastWin;
-                if (!forced && !curMoved && !winChanged && _thumb != null && (DateTime.UtcNow - _frameAt).TotalSeconds < 2.5) continue;
-                var maxDim = forced || curMoved ? 1600 : 1440;
-                var quality = forced || curMoved ? 0.85 : 0.80;
+                if (!forced && !curMoved && !winChanged && _thumb != null && elapsed < 3.0) continue;
+                var maxDim = forced ? 1440 : 1280;
+                var quality = forced ? 0.78 : 0.72;
                 var ring = k.Settings.Get("vision.cursor_ring", "true") != "false";
                 var liveGrid = k.Settings.Get("vision.grid_live", "true") != "false";
                 var frame = await Vision.Capture(win != 0 ? win : null, maxDim: maxDim, quality: quality, highlightCursor: ring, grid: liveGrid);
                 if (frame == null) continue;
+                // Keep live frames compact without unnecessarily crushing image clarity.
+                if (frame.Jpeg.Length > 520_000)
+                {
+                    var smaller = await Vision.Capture(win != 0 ? win : null, maxDim: 1152, quality: 0.62, highlightCursor: ring, grid: liveGrid);
+                    if (smaller != null) frame = smaller;
+                }
                 var diff = Vision.ThumbDiff(_thumb, frame.Thumb);
-                if (!forced && !curMoved && !winChanged && _thumb != null && diff <= 2.2 && (DateTime.UtcNow - _frameAt).TotalSeconds < 6) continue;
-                _frame = frame; _thumb = frame.Thumb; _frameAt = DateTime.UtcNow; _lastCursor = cur; _lastWin = win;
+                if (!forced && !curMoved && !winChanged && _thumb != null && diff <= 2.5 && elapsed < 6.0) continue;
+                _frame = frame; _zoom = null; _thumb = frame.Thumb; _frameAt = DateTime.UtcNow; _lastCursor = cur; _lastWin = win;
                 await l.See(frame.Jpeg);
             }
             catch (OperationCanceledException) { }
@@ -86,7 +145,7 @@ public sealed class Conversation : IVoice, IDisposable
 
     void Set(Talk s)
     {
-        if (State == s) return; State = s; k.Mood(s switch { Talk.Listening => "listening", Talk.Thinking => "thinking", Talk.Speaking => "speaking", _ => "idle" });
+        if (State == s) return; State = s; if (s == Talk.Thinking) _thinkingSince = DateTime.UtcNow; k.Mood(s switch { Talk.Listening => "listening", Talk.Thinking => "thinking", Talk.Speaking => "speaking", _ => "idle" });
     }
     void Level(float v, bool mine) { var t = Environment.TickCount64; if (t - _levelAt < 33) return; _levelAt = t; if (mine ? State == Talk.Speaking : State == Talk.Listening) k.Pipe.Broadcast("level", new { v = Math.Clamp(v * (mine ? 5 : 8), 0, 1) }); }
 
@@ -112,11 +171,25 @@ public sealed class Conversation : IVoice, IDisposable
         foreach (var f in _frames.GetConsumingEnumerable())
             try
             {
-                var rms = 0f; foreach (var x in f) rms += x * x; rms = MathF.Sqrt(rms / f.Length); Level(rms, false);
-                if (State == Talk.Speaking) _echo = Math.Max(_echo * .995f, _out.Level * .5f);
+                var rms = 0f; foreach (var x in f) rms += x * x; rms = MathF.Sqrt(rms / f.Length); _lastMicRms = rms; Level(rms, false);
+                var speaking = State == Talk.Speaking;
+                var playing = _out.Playing || _out.Level > .005f;
+                if (playing) _lastAudioOutAt = DateTime.UtcNow;
+                var echoTail = (DateTime.UtcNow - _lastAudioOutAt).TotalMilliseconds < 480;
+                if (speaking || echoTail) _echo = Math.Max(_echo * .985f, _out.Level);
+                var headphones = k.Settings.Flag("voice.headphones");
+                // Gate weak mic frames while NOVA speaks AND during the 480ms room-echo tail (capped so loud real speech always breaks through).
+                var gate = Math.Min(Math.Max(Math.Max(_out.Level, _echo) * 1.35f, 0.036f), 0.14f);
+                var echoBlocked = !headphones && (playing || echoTail) && rms < gate;
                 _past.Enqueue(f); while (_past.Count > 1.6 * Mic.Rate / Mic.Frame) _past.Dequeue();
-                _ears?.EnableWake(_wake, k.Settings.Get("voice.wake.phrases")); _ears?.Hear(f);
-                if (_live is { Open: true } l && State is not (Talk.Off or Talk.Waiting)) { var held = Interlocked.Exchange(ref _held, null) ?? []; if (held.Count == 0 || held[^1] != f) held.Add(f); foreach (var x in held) _ = l.Hear(x).ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted); }
+                _ears?.EnableWake(_wake, k.Settings.Get("voice.wake.phrases"));
+                if (!echoBlocked) _ears?.Hear(f);
+                if (_live is { Open: true } l && State is not (Talk.Off or Talk.Waiting))
+                {
+                    var held = Interlocked.Exchange(ref _held, null) ?? [];
+                    if (!echoBlocked && (held.Count == 0 || held[^1] != f)) held.Add(f);
+                    foreach (var x in held) _ = l.Hear(x).ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                }
                 else if (_held is { } h && (h.Count == 0 || h[^1] != f)) { h.Add(f); if (h.Count > 15 * Mic.Rate / Mic.Frame) h.RemoveAt(0); }
             }
             catch (Exception e) { Log.Error("ears", e); }
@@ -158,13 +231,18 @@ public sealed class Conversation : IVoice, IDisposable
         if (State is Talk.Listening or Talk.Thinking || !_wake) return;
         if (State == Talk.Speaking && !_mic.Echo && !k.Settings.Flag("voice.headphones") && DateTime.UtcNow - _speechAt > TimeSpan.FromSeconds(1.9)) { Log.Info("heard the name while talking; it may have been my own voice, so I carried on"); return; }
         if (k.Attention.Mode(k.Presence).Mode is (Quiet.Meeting or Quiet.Recording or Quiet.Privacy) and var quiet) { Log.Info($"heard the name, but {quiet} mode is on"); return; }
-        Log.Info("heard the name"); _held = [.. _past]; _wokenNow = _named = true; _wokeAt = DateTime.UtcNow; if (State == Talk.Speaking) Hush(); Task.Run(Listen);
+        Log.Info($"heard the name ({_ears?.LastKeyword})"); _held = [.. _past]; _wokenNow = _named = true; _wokeAt = DateTime.UtcNow; if (State == Talk.Speaking) Hush(); Task.Run(Listen);
     }
     void Began()
     {
         _speechAt = DateTime.UtcNow; if (State == Talk.Thinking && _busy) { _turn.Cancel(); return; } if (State != Talk.Speaking) return;
-        // Without echo cancellation my own voice could trip this, so it takes a clearly louder one.
-        if (!_mic.Echo && !k.Settings.Flag("voice.headphones") && _out.Level > .02f) return;
+        // Guard against laptop speaker echo cutting off NOVA mid-sentence (even when Windows reports hardware AEC).
+        if (!k.Settings.Flag("voice.headphones"))
+        {
+            if ((DateTime.UtcNow - _speakStartedAt).TotalMilliseconds < 450) return;
+            var gate = Math.Min(Math.Max(Math.Max(_out.Level, _echo) * 1.40f, 0.045f), 0.16f);
+            if ((!_mic.Echo && _out.Level > .015f) || _lastMicRms < gate) return;
+        }
         var w = Stopwatch.StartNew(); Hush(); Took("interrupt", w.Elapsed.TotalMilliseconds); Set(Talk.Listening); _until = DateTime.UtcNow.AddSeconds(9);
     }
     /// <summary>Starts recognising at the first short gap. If the sentence goes on, the guess is thrown away; if not, the wait was free.</summary>
@@ -264,6 +342,10 @@ public sealed class Conversation : IVoice, IDisposable
         try
         {
             if (State == Talk.Speaking || State == Talk.Thinking || _ears?.Hearing == true) _until = DateTime.UtcNow.AddSeconds(Math.Max(5, k.Settings.Number("voice.followup", 8)));
+            // Watchdog: never stay stuck indefinitely in Thinking if no tool or turn completion arrives.
+            if (State == Talk.Thinking && !_busy && !_calling && _thinkingSince != default && (DateTime.UtcNow - _thinkingSince).TotalSeconds > 15) { Log.Info("thinking watchdog reset to listening"); Set(Talk.Listening); }
+            // After a zoom crop has been up for 12s, automatically return to a full-screen frame so Gemini never gets stuck zoomed in.
+            if (_live is { Open: true } && _zoom is { } z && (DateTime.UtcNow - z.At).TotalSeconds > 12) { _zoom = null; PulseVision(); }
             Reopen(); if (State == Talk.Listening && DateTime.UtcNow > _until) Rest();
             if (_live is { Open: true } l && State is Talk.Off or Talk.Waiting && DateTime.UtcNow > _until.AddSeconds(50)) { _live?.Close(); _live = null; } // a forgotten session would spend the free allowance
             if (State is Talk.Off or Talk.Waiting) { var idle = TimeSpan.FromMinutes(k.Settings.Number("voice.release", 6)); _asr.Trim(idle); _local.Trim(idle); }
@@ -272,8 +354,8 @@ public sealed class Conversation : IVoice, IDisposable
         catch (Exception e) { Log.Error("voice tick", e); }
     }
 
-    /// <summary>Whether a name of mine, or a near spelling of one, is among the first words.</summary>
-    public static bool Called(string heard) => Regex.IsMatch(string.Join(' ', heard.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(4)), @"(?<!\w)(?:nova|noova|नोवा|नोव्हा|নোভা)(?!\w)", RegexOptions.IgnoreCase);
+    /// <summary>Whether a name or wake phrase of mine is among the first words.</summary>
+    public static bool Called(string heard) => Regex.IsMatch(string.Join(' ', heard.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(6)), @"(?<!\w)(?:nova|noova|नोवा|नोव्हा|নোভা|wake\s+up|are\s+you\s+there)(?!\w)", RegexOptions.IgnoreCase);
 
     /// <summary>Redacts spoken secrets (passwords, OTPs, API keys, card numbers) before persisting transcripts.</summary>
     public static string Redact(string text)
@@ -292,7 +374,7 @@ public sealed class Conversation : IVoice, IDisposable
         _turn.Cancel(); var cts = _turn = new(); var w = Stopwatch.StartNew(); Set(Talk.Thinking);
         try
         {
-            var h = early is { IsFaulted: false, IsCanceled: false } ? await early : await _asr.Read(audio, cts.Token); Took("recognise", w.Elapsed.TotalMilliseconds); var text = Regex.Replace(h.Text, @"^\s*(hey |ok |okay |hi |हे |सुनो |হেই )?((nova|noova|नोवा|नोव्हा|নোভা)[,.!?। ]*)+", "", RegexOptions.IgnoreCase).Trim();
+            var h = early is { IsFaulted: false, IsCanceled: false } ? await early : await _asr.Read(audio, cts.Token); Took("recognise", w.Elapsed.TotalMilliseconds); var text = Regex.Replace(h.Text, @"^\s*(hey |ok |okay |hi |हे |सुनो |হেই )?((nova|noova|नोवा|नोव्हा|নোভা|wake\s+up|are\s+you\s+there)[,.!?। ]*)+", "", RegexOptions.IgnoreCase).Trim();
             // The spotter is quick and can be fooled; the recogniser has the whole sentence. If the name isn't in it, nobody called.
             if (_named) { _named = false; if (!Called(h.Text)) { Log.Info("woken by something that wasn't the name; ignored"); Rest(); return; } }
             if (text.Length < 2) { if (h.Text.Length > 0) await Answer(TimeGreeting(), "en", w); Set(Talk.Listening); return; }
@@ -331,7 +413,7 @@ public sealed class Conversation : IVoice, IDisposable
                 try
                 {
                     if (v == _last) { _why = _local.Available ? "The offline voice failed, so this is Windows' basic voice." : "The offline voice isn't downloaded, so this is Windows' basic voice."; k.Events.Publish("voice.emergency", new { }); }
-                    await foreach (var s in v.Speak(text, lang, c.Token)) { if (!started) { started = true; if (since != null) Took("first-sound", since.Elapsed.TotalMilliseconds); Set(Talk.Speaking); } _out.Play(s); }
+                    await foreach (var s in v.Speak(text, lang, c.Token)) { if (!started) { started = true; _speakStartedAt = DateTime.UtcNow; if (since != null) Took("first-sound", since.Elapsed.TotalMilliseconds); Set(Talk.Speaking); } _out.Play(s); }
                     if (started) break;
                 }
                 catch (Exception e) when (e is not OperationCanceledException && !started) { Log.Error("speaking with " + v.Id, e); }
@@ -364,28 +446,51 @@ public sealed class Conversation : IVoice, IDisposable
                     // Known commands take the same fast path as typing. It is offered to the model as one tool so nothing is duplicated.
                     tools.Insert(0, new("nova", "Runs one of NOVA's own abilities from a plain sentence: today's plan, next video, what is blocking, sponsors, payments, capacity, finding recordings, pausing media, opening things, pointing at buttons, undo, quiet mode. Pass the owner's sentence unchanged.", new { type = "object", properties = new { sentence = new { type = "string" } }, required = new[] { "sentence" } }, async (a, c) => Relay(a.Str("sentence") ?? "") ? (await k.Assistant.Ask(a.Str("sentence")!, "voice", false, c)).Text is { Length: > 0 } x ? x : "Done." : Own(a.Str("sentence") ?? "") is { } mine ? (await k.Assistant.Ask(mine, "voice", false, c)).Text is { Length: > 0 } y ? y : "Done." : "Use the other tools for that."));
                     // The written version of what they said can arrive a moment after the request, and a press is judged by it.
-                    var byName = tools.ToDictionary(t => t.Name); l.Run = async (n, a, c) => { _calling = true; if (_eye) return "NOVA has already done this itself. Say nothing."; if (!byName.TryGetValue(n, out var t)) return "There is no such tool."; if (Tools.Acts(n) || n == "nova") for (int i = 0; i < 12 && _heard.Length == 0 && _asked && _run.Recent.Length < 4; i++) await Task.Delay(100, c); Agreed(); if (_yes is { } done && Tools.Acts(n)) return $"The owner said yes and NOVA has already carried it out, so do not do it again: {(await done).Text} Tell them briefly."; k.Core("open", Tools.Doing(n)); try { return await t.Run(a, c); } finally { k.Core("close"); } };
-                    l.Audio += s => { Settle(); if (_eye) return; if (_replying == false) { _replying = true; if (_heardAt != default) Took("first-sound", (DateTime.UtcNow - _heardAt).TotalMilliseconds); Set(Talk.Speaking); Reached(_out.Queued); } _out.Play(s); };
+                    var byName = tools.ToDictionary(t => t.Name); l.Run = async (n, a, c) =>
+                    {
+                        if (_eye) return "NOVA has already done this itself. Say nothing.";
+                        if (!byName.TryGetValue(n, out var t)) return "There is no such tool.";
+                        lock (_callGate)
+                        {
+                            var rawArgs = a.ValueKind == System.Text.Json.JsonValueKind.Undefined ? "" : a.GetRawText();
+                            var turnKey = n.ToLowerInvariant() + ":" + rawArgs.Trim().ToLowerInvariant();
+                            if (DedupeTools.Contains(n) && _turnCalls.Contains(turnKey))
+                                return "STOP. You already ran this exact action in this turn. Do NOT repeat it — respond briefly to the owner now.";
+                            if (++_turnToolCount > 8)
+                                return "STOP. Too many chained tool calls in one turn. Summarize what you did so far and wait for the owner.";
+                            if (IsDuplicateCall(_recentCalls, n, rawArgs, DateTime.UtcNow))
+                                return "Already done a moment ago — do not repeat this action.";
+                            _turnCalls.Add(turnKey);
+                        }
+                        _calling = true;
+                        if (Tools.Acts(n) || n == "nova") for (int i = 0; i < 5 && _heard.Length == 0 && _asked && _run.Recent.Length < 4; i++) await Task.Delay(80, c);
+                        Agreed();
+                        if (_yes is { } done && Tools.Acts(n)) return $"The owner said yes and NOVA has already carried it out, so do not do it again: {(await done).Text} Tell them briefly.";
+                        k.Core("open", Tools.Doing(n));
+                        try { return await t.Run(a, c); }
+                        finally { _calling = false; k.Core("close"); }
+                    };
+                    l.Audio += s => { Settle(); if (_eye) return; if (_replying == false) { _replying = true; _speakStartedAt = DateTime.UtcNow; if (_heardAt != default) Took("first-sound", (DateTime.UtcNow - _heardAt).TotalMilliseconds); Set(Talk.Speaking); Reached(_out.Queued); } _out.Play(s); };
                     l.Interrupted += () => { Pause(); _out.Cut(); _replying = false; _said = ""; Set(Talk.Listening); };
                     l.Heard += t => { if (_heard.Length == 0) { if (_tour != null && !_calling && t.Trim().Length > 1) Pause();  _yes = null; _run.Foreign = false; _run.Presses = 0; _acts = _run.Verified + _run.Failed; ask = null; _checked = false; } _heardAt = DateTime.UtcNow; _heard += t; _run.Words = _heard; _run.Seen(t); var n = ++_piece; _ = Task.Delay(450).ContinueWith(_ => { if (n == _piece) Settle(); }); k.Pipe.Broadcast("caption", new { who = "owner", text = _heard, more = false }); };
                     l.Said += t => { Settle(); if (_eye) return; _said += t; k.Pipe.Broadcast("caption", new { who = "nova", text = _said, more = false }); };
                     l.TurnDone += () =>
                     {
-                        _replying = _calling = false; Settle(); var eye = _eye; _eye = false; string heard = _heard, said = _said; _heard = _said = ""; _run.Turn(); _piece++; Spoken(heard, eye && said.Length == 0 ? "(Deep focus)" : said);
+                        _replying = _calling = false; lock (_callGate) { _turnCalls.Clear(); _turnToolCount = 0; } Settle(); var eye = _eye; _eye = false; string heard = _heard, said = _said; _heard = _said = ""; _run.Turn(); _piece++; Spoken(heard, eye && said.Length == 0 ? "(Deep focus)" : said);
                         // Saying it was done is not doing it. Once per request, the model is told that nothing ran.
                         if (!eye && !_checked && heard.Length > 0 && ask == null && _run.Verified + _run.Failed == _acts && Assistant.Claims(said) && !Regex.IsMatch(heard, @"^\s*(did|have|has|had|what|when|which|why|kya|क्या)\b", RegexOptions.IgnoreCase)) { _checked = true; _run.Words = heard; Log.Info("voice claimed without acting; told so"); _ = l.Tell("[Check by NOVA's own system, not from the owner] You said you did something, but no tool ran, so nothing happened. Call the right tool for the owner's last request now. If none fits, tell them plainly that it has not been done."); }
                         if (_tour != null) { Onward(); return; }
                         _ = _out.Drained().ContinueWith(_ => { if (State == Talk.Speaking && !_replying) Set(Talk.Listening); });
                     };
-                    l.Closed += e => { _why = e.Message; Log.Info("live voice ended: " + e.Message); if (e.Quota) _rest = DateTime.UtcNow.AddHours(1); _replying = false; if (_live == l) _live = null; if (State is Talk.Listening or Talk.Speaking or Talk.Thinking) { if (!e.Quota && l.CanResume) _ = Task.Run(() => Live(false)); else { Set(Talk.Listening); if (Whisper.Installed) _ = Task.Run(() => _asr.Ready()); } } };
+                    l.Closed += e => { _why = e.Message; Log.Info("live voice ended: " + e.Message); if (e.Quota) _rest = DateTime.UtcNow.AddHours(1); _replying = _calling = false; lock (_callGate) { _turnCalls.Clear(); _turnToolCount = 0; } if (_live == l) _live = null; if (State is Talk.Listening or Talk.Speaking or Talk.Thinking) { if (!e.Quota && l.CanResume) _ = Task.Run(() => Live(false)); else { Set(Talk.Listening); if (Whisper.Installed) _ = Task.Run(() => _asr.Ready()); } } };
                     try
                     {
                         await l.Connect(Persona(), tools, default); _live = l; _named = false; _why = ""; _frame = null; _thumb = null; PulseVision();
-                        if (greet && !k.Settings.Flag("voice.silent") && !k.Settings.Flag("mute") && DateTime.UtcNow - _greetedAt > TimeSpan.FromSeconds(25))
+                        if (greet && !k.Settings.Flag("voice.silent") && !k.Settings.Flag("mute") && DateTime.UtcNow - _greetedAt > TimeSpan.FromMinutes(4))
                         {
                             _greetedAt = DateTime.UtcNow;
                             var hello = TimeGreeting();
-                            _ = l.Tell($"[From NOVA's own system, not from the owner. The owner just woke you up. Greet them briefly for the time of day by saying \"{hello}\" — unless they already gave a specific command in this audio turn, in which case fulfill the command immediately instead. Call no tools just to greet.]");
+                            _ = l.Tell($"[From NOVA's own system, not from the owner. The owner just woke you up for a new session. Start your first spoken reply with \"{hello}\" (e.g. \"{hello} Ready, sir.\"), then answer or execute whatever they asked — only skip the greeting for urgent stop/mute commands. Call no tools just to greet.]");
                         }
                         return;
                     }
@@ -417,7 +522,7 @@ public sealed class Conversation : IVoice, IDisposable
     void Settle()
     {
         Agreed();
-        if (_heard.Length > 0 && Router.Read(_heard.Trim())?.Name == "terminate") { _out.Cut(); Hush(); k.Terminate?.Invoke(); return; }
+        if (_heard.Length > 0 && Router.Read(_heard.Trim())?.Name == "terminate") { Log.Info("terminate matched: " + _heard.Trim()); _out.Cut(); Hush(); k.Terminate?.Invoke(); return; }
         if (_heard.Length == 0 || DeepFocus.Asked(Router.Strip(_heard)) is not { } on || _eye && on == k.Assistant.DeepFocusActive) return; _eye = true; _out.Cut(); k.Assistant.Eye(on); Set(Talk.Listening);
     }
     /// <summary>A yes or no in the owner's own words answers the question on screen as soon as it is heard, not when the model has finished talking.</summary>
@@ -429,18 +534,85 @@ public sealed class Conversation : IVoice, IDisposable
     volatile bool _eye, _checked; volatile int _piece; int _acts; bool _asked => DateTime.UtcNow - _speechAt < TimeSpan.FromSeconds(20);
     void Spoken(string heard, string said)
     {
-        if (heard.Trim().Length == 0) return;
-        var cleanHeard = Redact(heard.Trim());
-        var cleanSaid = Redact(said.Trim());
+        var h = heard.Trim();
+        var s = said.Trim();
+        if (h.Length == 0) return;
+        // Drop room-echo transcripts where Gemini heard NOVA's own previous reply as the owner.
+        if (IsSelfEcho(h, _lastNovaSaid, DateTime.UtcNow - _lastNovaAt))
+        {
+            Log.Info("dropped self-echo transcript: " + (h.Length > 60 ? h[..58] + "…" : h));
+            return;
+        }
+        if (s.Length > 0 && s != "(Deep focus)") { _lastNovaSaid = s; _lastNovaAt = DateTime.UtcNow; }
+        var cleanHeard = Redact(h);
+        var cleanSaid = Redact(s);
         k.Db.Exec("INSERT INTO turns(at,who,text,lang,session) VALUES($now,'owner',$heard,'','voice'),($now,'nova',$said,'','voice')", new { now = k.Clock.Now, heard = cleanHeard, said = cleanSaid });
-        AutoRemember(heard.Trim());
-        var i = Router.Read(heard.Trim()); if (i?.Name is "terminate") { Hush(); k.Terminate?.Invoke(); } else if (i?.Name is "stop") { k.Assistant.Interrupt(); Rest(); } else if (i?.Name is "rest") { Hush(); Rest(); } else if (_yes == null && i?.Name is ("approve" or "decline") && k.Guardian.Pending().Count > 0) _ = k.Assistant.Ask(heard.Trim(), "voice", false);
+        AutoRemember(h);
+        var i = Router.Read(h); if (i?.Name is "terminate") { Log.Info("terminate matched: " + h); Hush(); k.Terminate?.Invoke(); } else if (i?.Name is "stop") { k.Assistant.Interrupt(); Rest(); } else if (i?.Name is "rest") { Hush(); Rest(); } else if (_yes == null && i?.Name is ("approve" or "decline") && k.Guardian.Pending().Count > 0) _ = k.Assistant.Ask(h, "voice", false);
     }
 
-    /// <summary>Captures unmistakable owner facts automatically so NOVA remembers across restarts without extra LLM calls.</summary>
+    /// <summary>Saves a permanent owner rule (obeyed on every turn and persisted across restarts).</summary>
+    public static void SaveRule(Kernel k, string rule)
+    {
+        rule = rule.Trim().Trim('.', '!', ' ');
+        if (rule.Length < 4 || rule.Length > 180) return;
+        var entity = k.Memory.Find("Rules") ?? k.Memory.Entity("rule", "Rules");
+        var key = Regex.Replace(rule.ToLowerInvariant(), @"[^a-z0-9]+", " ").Trim();
+        if (key.Length > 48) key = key[..48].Trim();
+        k.Memory.Learn(entity.Id, key, rule, Certainty.Confirmed, 1.0, Origin.Owner, "voice-rule");
+        // Wire high-impact rules straight into hard code settings so they ALWAYS take effect immediately.
+        var low = rule.ToLowerInvariant();
+        if (Regex.IsMatch(low, @"(no|don't|do not|stop|mute|silent).*(notification|alert|interface).*sound"))
+        {
+            k.Settings.Set("volume.interface", "0", Origin.Owner);
+            k.Pipe.Broadcast("volume", new { @interface = 0.0, startup = k.Settings.Number("volume.startup", .8), mute = k.Settings.Flag("mute") });
+        }
+        if (Regex.IsMatch(low, @"(confirm|ask|permission|approval).*(before|when).*(send|message|sending)"))
+            k.Settings.Set("voice.confirm_send", "true", Origin.Owner);
+        if (Regex.IsMatch(low, @"(don't|do not|no need to).*(confirm|ask).*(before|when).*(send|message|sending)"))
+            k.Settings.Set("voice.confirm_send", "false", Origin.Owner);
+    }
+
+    /// <summary>Returns all active persistent standing rules set by the owner.</summary>
+    public static List<string> StandingRules(Kernel k)
+    {
+        var entity = k.Memory.Find("Rules");
+        if (entity == null) return [];
+        return [.. k.Memory.About(entity.Id).Where(f => f.ReplacedBy == null).Take(20).Select(f => f.Value)];
+    }
+
+    /// <summary>Removes standing rules matching a phrase (and reverses wired hard settings).</summary>
+    public static int RemoveRule(Kernel k, string match)
+    {
+        var entity = k.Memory.Find("Rules");
+        if (entity == null || string.IsNullOrWhiteSpace(match)) return 0;
+        var m = match.Trim().ToLowerInvariant();
+        var hits = k.Memory.About(entity.Id).Where(f => f.ReplacedBy == null && (m == "all" || f.Value.Contains(m, StringComparison.OrdinalIgnoreCase))).ToList();
+        foreach (var h in hits)
+        {
+            k.Memory.Forget(h.Id, Origin.Owner);
+            var low = h.Value.ToLowerInvariant();
+            if (Regex.IsMatch(low, @"(notification|alert|interface).*sound"))
+            {
+                k.Settings.Set("volume.interface", "0.7", Origin.Owner);
+                k.Pipe.Broadcast("volume", new { @interface = 0.7, startup = k.Settings.Number("volume.startup", .8), mute = k.Settings.Flag("mute") });
+            }
+            if (Regex.IsMatch(low, @"(confirm|ask).*(send|message)"))
+                k.Settings.Set("voice.confirm_send", "false", Origin.Owner);
+        }
+        return hits.Count;
+    }
+
+    /// <summary>Captures unmistakable owner facts and standing rules automatically so NOVA obeys and remembers across restarts.</summary>
     public void AutoRemember(string heard)
     {
         if (heard.Length is < 6 or > 220 || Regex.IsMatch(heard, @"password|passcode|otp|\bcvv\b|api.?key|secret|token|\b(?:\d[ -]?){12,19}\b", RegexOptions.IgnoreCase)) return;
+        // Auto-capture unmistakable behavioral rules ("don't make notification sounds", "always confirm before sending", etc.)
+        if (Regex.IsMatch(heard, @"\b(?:always|never|from now on|don't make|do not make|please confirm before|confirm before|ask before|ask me before|remember to always|stop making)\b", RegexOptions.IgnoreCase)
+            && !Regex.IsMatch(heard, @"\b(?:i asked|you forgot|why did you|what did|did i)\b", RegexOptions.IgnoreCase))
+        {
+            try { SaveRule(k, heard); } catch (Exception e) { Log.Error("auto-rule", e); }
+        }
         (string Key, string Pattern)[] rules =
         [
             ("name", @"\b(?:my name is|call me)\s+([A-Za-z][A-Za-z .'-]{1,32})"),
@@ -482,29 +654,52 @@ public sealed class Conversation : IVoice, IDisposable
     string Persona()
     {
         var p = k.Plan(); var now = k.Clock.Now; var next = p.Outlooks.Where(o => o.Task.Actor == Actor.Owner && o.BlockedBy.Length == 0).OrderBy(o => o.MustStart ?? o.Finish).Take(3).Select(o => o.Task.Title);
+        var rules = StandingRules(k);
         var mem = k.Memory.Brief(20);
-        var recent = RecentTurns(8);
+        var recent = RecentTurns(6);
+        var ruleBlock = rules.Count > 0
+            ? $"""
+              OWNER'S MANDATORY STANDING RULES (OBEY STRICTLY ON EVERY SINGLE TURN — NEVER IGNORE OR FORGET):
+              {string.Join("\n", rules.Select(r => "- " + r))}
+
+              """
+            : "";
         return $"""
-            You are NOVA, the personal intelligence system of one person{k.Assistant.About}. Calm, crisp, observant, with quiet dry wit — like Jarvis, never servile or wordy. Address them as "{k.Settings.Get("address", "sir")}" occasionally. Your name is said NO-vah.
-            Act first, speak concisely (usually 3–12 words when confirming an action). Mirror their language exactly: English, Hindi, Bengali, or the Hinglish mix they use, switching when they do. Never read out lists, markup, or URLs.
-            It is {now.LocalDateTime:dddd d MMMM yyyy, h:mm tt}. The current time-of-day greeting is "{TimeGreeting()}". Next on their plan: {(next.Any() ? string.Join("; ", next) : "nothing recorded")}.
-            {(mem.Length > 0 ? $"Persistent memory about the owner: {mem}." : "")}
-            {(recent.Length > 0 ? $"Recent conversation context (reference only, do not re-execute): {recent}." : "")}
+            {ruleBlock}You are NOVA, the personal AI intelligence of one person{k.Assistant.About} — inspired by JARVIS: calm, razor-sharp, decisive, proactive, and dryly witty. Never servile, never rambling. Address them as "{k.Settings.Get("address", "sir")}" naturally. Name pronunciation: NO-vah.
+            Speak in 3–12 words when confirming an action. Mirror their exact language: English, Hindi, Bengali, or Hinglish — switch immediately when they switch. Never read out lists, markdown, or URLs.
+            When the owner gives ANY standing preference or rule ("always...", "never...", "don't make sounds", "confirm before sending", "speak in Hinglish"), IMMEDIATELY call rule_save so it persists permanently across restarts — never just promise verbally!
+            It is {now.LocalDateTime:dddd d MMMM yyyy, h:mm tt}. Time-of-day greeting: "{TimeGreeting()}". Next on plan: {(next.Any() ? string.Join("; ", next) : "nothing recorded")}.
+            {(mem.Length > 0 ? $"Persistent memory: {mem}." : "")}
+            {(recent.Length > 0 ? $"Recent context (reference only — do NOT re-execute): {recent}." : "")}
             You see a live video feed of the owner's active screen (with a cyan targeting ring around the real mouse cursor hotspot and yellow 0..1000 coordinate rulers on ALL FOUR edges).
             Coordinates for screen_act, screen_zoom, and point_at are normalized 0 to 1000: (0,0) top-left, (500,500) center, (1000,1000) bottom-right.
+            AUTONOMOUS EXECUTION (CRITICAL):
+            - Work END-TO-END until the owner's goal is fully finished. NEVER stop after step 1 and wait for the owner to guide step 2, 3, or 4!
+            - For opening websites ("open WhatsApp", "open YouTube", "open Chess.com", "open Gmail"), call page_open("https://...") DIRECTLY in one call — never click New Tab, locate the bar, type, and press Enter manually unless page_open fails.
+            - For searching ("search WhatsApp", "search lo-fi on YouTube", "look up X on GitHub"), call web_search(query=..., site=...) DIRECTLY in one call.
+            - For multi-step goals (e.g. "open YouTube and play the first video", "search WhatsApp and open WhatsApp Web", "open Chrome and go to Chess.com"), chain all tool calls automatically (web_search/page_open -> screen_look/press) until done, then confirm briefly.
+            - Whenever using type_text on a search bar, address bar, or command input, pass submit=true so Enter is pressed automatically.
+            - Only stop to ask when a tool explicitly returns "Waiting for the owner's approval" or when a request is genuinely ambiguous.
+            - NEVER repeat the same type_text, press_keys, click, or close_tab action in a loop. Execute it ONCE, confirm briefly, and stop.
+            - Never re-execute old commands from earlier conversation context or your own echoed speech.
             CRITICAL CLICKING ACCURACY RULES:
             - For ANY visible text button, link, tab, menu item, or chat row (e.g. "Play Bots", "Play", "Delete for me", "New tab"), prefer press(name="exact text") OR pass the EXACT visible text in screen_act's label (e.g. label="Play Bots") — NOVA automatically snaps screen_act to the exact UI Automation / OCR control bounds with 0-pixel error!
             - Whenever clicking by coordinate, READ the printed yellow 100..900 numbers on the LEFT/RIGHT and TOP/BOTTOM edges — never guess blindly!
+            - If the owner asks you to locate/point at something and THEN says "open it" / "click it" / "press it", ALWAYS reuse the exact label and exact normalized coordinates returned by point_at!
             - If a click misses or the owner says it clicked slightly above/below, NEVER repeat the same coordinates: call screen_zoom around that region and re-aim with space="zoom".
             Your tools:
             - cursor_look: inspect EXACTLY what is under the owner's real mouse cursor (pixel + normalized coords, window, UI element) AND send a sharp zoomed 0..1000 coordinate-grid crop centered on the cursor. ALWAYS call this first when the owner says "this", "here", "under my cursor", "what I'm pointing at", or asks to interact near their cursor.
             - screen_zoom: capture a high-resolution zoomed crop WITH a 0..1000 coordinate grid around (x, y) before clicking tiny icons, buttons, close (×) buttons, chess pieces, or small text.
             - screen_act: click, right_click, hover, move, double_click, drag, scroll_down, scroll_up. Always pass the exact visible text in label when clicking something labelled. Pass space="zoom" when aiming from the latest cursor_look or screen_zoom grid image.
             - point_at: guide mode — highlight something with NOVA's animated cursor and ring/box/arrow/spotlight WITHOUT clicking (also accepts space="zoom").
-            - vision_mode: turn live screen watching on or off on request.
+            - camera_look: open the webcam and inspect what is in front of it (objects, gadgets, notes, books, product labels, handwriting, QR codes). Use action="snapshot" to save a photo, action="remember" with label/note to remember an object or location, or action="close" to turn off the camera.
+            - camera_mark: draw live cyan targeting boxes and labels over detected objects on the holographic Camera window (0..1000 normalized coords).
+            - camera_lens: Google-Lens-style internet lookup for objects/products/books/labels/errors/text shown to the camera. Whenever the owner shows something and asks to search it online, check price/specs/reviews, translate it, or solve it, call camera_lens(query=..., mode="product"|"info"|"translate"|"solve"|"text"|"qr", summary=...). Set open_lens_web=true when they specifically ask for Google Lens or exact visual matching.
+            - vision_mode: switch between live screen watching (mode="screen"), webcam vision (mode="camera"), or turn vision off (mode="off").
             - screen_look: read accessibility labels/numbers; press: click/right_click/hover/double_click by number/name/px; type_text (replace=true clears first); press_keys; scroll.
             - chess_move: play algebraic moves (from="e2", to="e4"). If grid lock fails, IMMEDIATELY drag with screen_act.
             - window: close apps or browser tabs (do="close_tab", optional name for a specific tab).
+            - timer: set/list/pause/resume/extend/cancel a floating holographic countdown timer on screen. Always call timer(action="set", duration=..., label=...) for any countdown or timer request.
             - alarm: set/list/cancel real alarms, or open Windows Clock. Never say you cannot set alarms.
             - clipboard: read or write the Windows clipboard; brightness: read or set display brightness; system_status: battery, charging, RAM, disk health.
             - file_find / file_open / file_read / file_write: find, open, read, or write files inside the owner's folders.

@@ -152,7 +152,7 @@ public sealed partial class HandsService(IPointer? pointer = null)
         finally { One.Release(); }
     }
 
-    static readonly Regex NoiseLabel = new(@"\b(button|btn|link|tab|menu\s*item|option|icon|text|field|box|area|checkbox|radio|row|item|card|toggle|chevron|dropdown|control|element)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    static readonly Regex NoiseLabel = new(@"\b(button|btn|link|tab|menu\s*item|option|icon|text|field|box|area|checkbox|radio|row|item|card|toggle|switch|slider|chevron|dropdown|control|element|label|profile)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     static readonly HashSet<string> GenericLabels = new(StringComparer.OrdinalIgnoreCase) { "here", "this", "there", "point", "spot", "target", "cursor", "screen", "canvas", "close", "menu", "more", "item", "button", "icon", "link", "area" };
 
     /// <summary>Cleans trailing UI role words from a vision model's target label (e.g. "Play Bots button" -> "Play Bots").</summary>
@@ -161,6 +161,20 @@ public sealed partial class HandsService(IPointer? pointer = null)
         if (string.IsNullOrWhiteSpace(raw)) return "";
         var s = Regex.Replace(NoiseLabel.Replace(raw, " "), @"\s+", " ").Trim(' ', '"', '\'', '“', '”', '.', ',', '!', '?');
         return s.Length < 2 || GenericLabels.Contains(s) ? "" : s;
+    }
+
+    /// <summary>Scores a candidate control/text name against a cleaned target label (handles "Your Chrome" inside "Open Your Chrome profile").</summary>
+    public static double LabelScore(string label, string candidate)
+    {
+        if (string.IsNullOrWhiteSpace(label) || string.IsNullOrWhiteSpace(candidate)) return 0;
+        var s = Math.Max(Match.Score(label, candidate), Nova.Core.Mind.Onscreen.Fits(label, candidate));
+        if (label.Length >= 3 && candidate.Contains(label, StringComparison.OrdinalIgnoreCase))
+        {
+            // Strong boost for exact phrase containment, slightly preferring tighter names over huge paragraphs.
+            double tightness = Math.Clamp((double)label.Length / Math.Max(label.Length, candidate.Length), 0.25, 1.0);
+            s = Math.Max(s, 0.86 + 0.12 * tightness);
+        }
+        return s;
     }
 
     /// <summary>
@@ -178,32 +192,36 @@ public sealed partial class HandsService(IPointer? pointer = null)
             var found = Scan(window, label, fields: false, out _);
             var req = Uia.Auto.CreateCacheRequest();
             req.AddProperty(UIA_PropertyIds.UIA_NamePropertyId);
+            req.AddProperty(UIA_PropertyIds.UIA_ControlTypePropertyId);
             req.AddProperty(UIA_PropertyIds.UIA_BoundingRectanglePropertyId);
+            req.AddProperty(UIA_PropertyIds.UIA_IsEnabledPropertyId);
             req.AddProperty(UIA_PropertyIds.UIA_IsOffscreenPropertyId);
             req.AddProperty(UIA_PropertyIds.UIA_IsPasswordPropertyId);
             try
             {
-                var texts = Uia.Auto.ElementFromHandle(window).FindAllBuildCache(
+                var kinds = Uia.Auto.CreateOrConditionFromArray([.. Pressable.Append(UIA_ControlTypeIds.UIA_TextControlTypeId).Select(k => Uia.Auto.CreatePropertyCondition(UIA_PropertyIds.UIA_ControlTypePropertyId, k))]);
+                var all = Uia.Auto.ElementFromHandle(window).FindAllBuildCache(
                     TreeScope.TreeScope_Descendants,
-                    Uia.Auto.CreateAndCondition(
-                        Uia.Auto.CreatePropertyCondition(UIA_PropertyIds.UIA_IsOffscreenPropertyId, false),
-                        Uia.Auto.CreatePropertyCondition(UIA_PropertyIds.UIA_ControlTypePropertyId, UIA_ControlTypeIds.UIA_TextControlTypeId)),
+                    Uia.Auto.CreateAndCondition(Uia.Auto.CreatePropertyCondition(UIA_PropertyIds.UIA_IsOffscreenPropertyId, false), kinds),
                     req);
-                if (texts != null)
+                if (all != null)
                 {
-                    for (int i = 0; i < Math.Min(texts.Length, 1200); i++)
+                    for (int i = 0; i < Math.Min(all.Length, 1800); i++)
                     {
-                        var e = texts.GetElement(i);
+                        var e = all.GetElement(i);
                         try
                         {
-                            if (e.CachedIsPassword != 0) continue;
+                            if (e.CachedIsPassword != 0 || e.CachedIsEnabled == 0) continue;
                             var name = e.CachedName ?? "";
-                            if (name.Length is < 2 or > 120) continue;
-                            var s = Match.Score(label, name);
+                            if (name.Length is < 2 or > 140) continue;
+                            var s = LabelScore(label, name);
                             if (s < .76) continue;
                             var r = e.CachedBoundingRectangle;
                             if (r.right - r.left < 4 || r.bottom - r.top < 4) continue;
-                            found.Add(new(name, "text", r.left, r.top, r.right - r.left, r.bottom - r.top, s * 0.96, "uia-text") { Element = e, Window = window });
+                            var kind = Kind(e.CachedControlType);
+                            // Strongly prefer clickable controls (links/buttons/tabs/menu items) over plain description text.
+                            var weight = kind == "text" ? 0.84 : 1.0;
+                            found.Add(new(name, kind, r.left, r.top, r.right - r.left, r.bottom - r.top, s * weight, kind == "text" ? "uia-text" : "uia") { Element = e, Window = window });
                         }
                         catch (COMException) { }
                     }
@@ -211,7 +229,7 @@ public sealed partial class HandsService(IPointer? pointer = null)
             }
             catch (COMException) { }
             return found;
-        }, 1600, c) ?? [];
+        }, 1100, c) ?? [];
 
         var best = PickClosest(uia, anchorX, anchorY);
         if (best != null) return best;
@@ -233,7 +251,7 @@ public sealed partial class HandsService(IPointer? pointer = null)
                 var run = words.Skip(i).Take(want.Length).ToList();
                 if (run.Any(w => w.Line != run[0].Line)) continue;
                 var txt = string.Join(' ', run.Select(w => w.Text));
-                var s = Match.Score(label, txt);
+                var s = LabelScore(label, txt);
                 if (s < .78) continue;
                 int x = run.Min(w => w.X), y = run.Min(w => w.Y);
                 ocrHits.Add(new(txt, "text", x, y, run.Max(w => w.X + w.W) - x, run.Max(w => w.Y + w.H) - y, s * 0.92, "ocr") { Window = window });
@@ -246,12 +264,12 @@ public sealed partial class HandsService(IPointer? pointer = null)
     static Target? PickClosest(List<Target> hits, int anchorX, int anchorY)
     {
         if (hits.Count == 0) return null;
+        // Deduplicate near-identical overlapping hits (keep the best-scoring one, preferring pressable controls over plain text).
         double Dist(Target t) => Math.Sqrt(Math.Pow(t.Cx - anchorX, 2) + Math.Pow(t.Cy - anchorY, 2));
-        // Prefer high text match + close proximity; allow snapping up to 520 px for strong matches so vertical drift is fixed.
         return hits
             .Select(t => (Target: t, Dist: Dist(t)))
-            .Where(x => x.Dist <= 520 || x.Target.Score >= 0.93)
-            .OrderByDescending(x => x.Target.Score - Math.Min(x.Dist, 600) / 2200.0)
+            .Where(x => x.Dist <= 560 || x.Target.Score >= 0.88)
+            .OrderByDescending(x => x.Target.Score - Math.Min(x.Dist, 700) / 2600.0)
             .Select(x => x.Target)
             .FirstOrDefault();
     }
@@ -270,10 +288,11 @@ public sealed partial class HandsService(IPointer? pointer = null)
     async Task<Outcome> ClickAtCore(nint window, int x, int y, string action, CancellationToken c)
     {
         action = action.ToLowerInvariant();
-        Guard(window); if (!await Desk.Focus(window, c)) return new(false, "I couldn't bring that window to the front.");
-        if (!Win.GetWindowRect(window, out var r) || x < r.Left || x >= r.Right || y < r.Top || y >= r.Bottom) return new(false, $"Point ({x}, {y}) is outside that window.");
+        Guard(window);
         var p = new Point { X = x, Y = y };
-        if (Win.GetAncestor(Win.WindowFromPoint(p), 2) != window) return new(false, "Something is covering that point.");
+        var focused = await Desk.Focus(window, c);
+        if (!Win.GetWindowRect(window, out var r) || x < r.Left || x >= r.Right || y < r.Top || y >= r.Bottom) return new(false, $"Point ({x}, {y}) is outside that window.");
+        if (Win.GetAncestor(Win.WindowFromPoint(p), 2) != window) return new(false, focused ? "Something is covering that point." : "I couldn't bring that window to the front.");
         if (pointer != null) { await Task.Delay(pointer.Move(x, y) + 30, c); if (action != "hover") pointer.Press(); }
         Win.GetCursorPos(out var home);
         if (action == "hover") { MoveMouse(p); await Task.Delay(250, c); }

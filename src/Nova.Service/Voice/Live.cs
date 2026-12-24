@@ -49,14 +49,31 @@ public sealed class LiveSession(Secrets secrets, Settings settings, Usage usage,
             ["generationConfig"] = new JsonObject { ["responseModalities"] = new JsonArray("AUDIO"), ["speechConfig"] = new JsonObject { ["voiceConfig"] = new JsonObject { ["prebuiltVoiceConfig"] = new JsonObject { ["voiceName"] = voice } } } },
             ["tools"] = f.Count == 0 ? new JsonArray() : new JsonArray(new JsonObject { ["functionDeclarations"] = f }),
             ["realtimeInputConfig"] = new JsonObject { ["automaticActivityDetection"] = new JsonObject { ["prefixPaddingMs"] = 160, ["silenceDurationMs"] = 500 } },
-            ["sessionResumption"] = handle == null ? new JsonObject() : new JsonObject { ["handle"] = handle }, ["contextWindowCompression"] = new JsonObject { ["slidingWindow"] = new JsonObject() }, ["inputAudioTranscription"] = new JsonObject(), ["outputAudioTranscription"] = new JsonObject(),
+            ["sessionResumption"] = handle == null ? new JsonObject() : new JsonObject { ["handle"] = handle },
+            ["contextWindowCompression"] = new JsonObject { ["triggerTokens"] = 24000, ["slidingWindow"] = new JsonObject { ["targetTokens"] = 12000 } },
+            ["inputAudioTranscription"] = new JsonObject(), ["outputAudioTranscription"] = new JsonObject(),
         } };
     }
 
     async Task Send(JsonNode m, CancellationToken c) { var ws = _ws; if (ws?.State != WebSocketState.Open) return; await _send.WaitAsync(c); try { await ws.SendAsync(Encoding.UTF8.GetBytes(m.ToJsonString()), WebSocketMessageType.Text, true, c); LastSent = DateTime.UtcNow; } finally { _send.Release(); } }
     public Task Hear(float[] frame) { var b = new byte[frame.Length * 2]; for (int i = 0; i < frame.Length; i++) BitConverter.TryWriteBytes(b.AsSpan(i * 2), (short)(Math.Clamp(frame[i], -1, 1) * 32767)); _bytesIn += b.Length; return Send(new JsonObject { ["realtimeInput"] = new JsonObject { ["audio"] = new JsonObject { ["data"] = Convert.ToBase64String(b), ["mimeType"] = "audio/pcm;rate=16000" } } }, _stop.Token); }
-    /// <summary>Streams one live JPEG screen frame (~1 FPS max) into the active Gemini Live session.</summary>
-    public Task See(byte[] jpeg) { if (jpeg.Length == 0 || jpeg.Length > 600_000 || _ws?.State != WebSocketState.Open) return Task.CompletedTask; _framesOut++; return Send(new JsonObject { ["realtimeInput"] = new JsonObject { ["video"] = new JsonObject { ["data"] = Convert.ToBase64String(jpeg), ["mimeType"] = "image/jpeg" } } }, _stop.Token); }
+    /// <summary>Streams one live JPEG screen frame without starving real-time audio if the socket is busy.</summary>
+    public async Task See(byte[] jpeg)
+    {
+        var ws = _ws;
+        if (jpeg.Length == 0 || jpeg.Length > 1_200_000 || ws?.State != WebSocketState.Open) return;
+        if (!await _send.WaitAsync(450, _stop.Token)) { Log.Info($"vision frame skipped (socket busy, {jpeg.Length / 1024} KB)"); return; }
+        try
+        {
+            if (ws.State != WebSocketState.Open) return;
+            var payload = new JsonObject { ["realtimeInput"] = new JsonObject { ["video"] = new JsonObject { ["data"] = Convert.ToBase64String(jpeg), ["mimeType"] = "image/jpeg" } } };
+            await ws.SendAsync(Encoding.UTF8.GetBytes(payload.ToJsonString()), WebSocketMessageType.Text, true, _stop.Token);
+            LastSent = DateTime.UtcNow;
+            _framesOut++;
+        }
+        catch (Exception e) when (e is WebSocketException or OperationCanceledException or ObjectDisposedException) { }
+        finally { _send.Release(); }
+    }
     public Task EndAudio() => Send(new JsonObject { ["realtimeInput"] = new JsonObject { ["audioStreamEnd"] = true } }, _stop.Token);
     /// <summary>Gives the model something to say or answer, from NOVA rather than from the microphone.</summary>
     public Task Tell(string text) => Send(new JsonObject { ["realtimeInput"] = new JsonObject { ["text"] = text } }, _stop.Token);
@@ -99,8 +116,17 @@ public sealed class LiveSession(Secrets secrets, Settings settings, Usage usage,
 
     async Task Answer(JsonElement f)
     {
-        var id = f.Str("id") ?? ""; var name = f.Str("name") ?? ""; using var cts = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token); lock (_calls) _calls[id] = cts; string r;
-        try { r = Run == null ? "Unavailable." : await Run(name, f.TryGetProperty("args", out var a) ? a : Json.Element(new { }), cts.Token); } catch (OperationCanceledException) { return; } catch (Exception e) { r = "Failed: " + e.Message; } finally { lock (_calls) _calls.Remove(id); }
+        var id = f.Str("id") ?? ""; var name = f.Str("name") ?? "";
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+        // Hard per-tool watchdog so a slow UIA/OCR/COM call can never stall the conversation indefinitely.
+        cts.CancelAfter(TimeSpan.FromSeconds(15));
+        lock (_calls) _calls[id] = cts;
+        string r;
+        try { r = Run == null ? "Unavailable." : await Run(name, f.TryGetProperty("args", out var a) ? a : Json.Element(new { }), cts.Token); }
+        catch (OperationCanceledException) when (!_stop.IsCancellationRequested) { r = $"NOT DONE. “{name}” took longer than 15 seconds and was stopped so you don't get stuck. Try a simpler step or tell the owner."; }
+        catch (OperationCanceledException) { return; }
+        catch (Exception e) { r = "Failed: " + e.Message; }
+        finally { lock (_calls) _calls.Remove(id); }
         try { await Send(new JsonObject { ["toolResponse"] = new JsonObject { ["functionResponses"] = new JsonArray(new JsonObject { ["id"] = id, ["name"] = name, ["response"] = new JsonObject { ["result"] = r.Length > 7000 ? r[..7000] : r }, ["scheduling"] = "WHEN_IDLE" }) } }, _stop.Token); } catch (Exception e) when (e is WebSocketException or OperationCanceledException or ObjectDisposedException) { }
     }
     public void Close() { _stop.Cancel(); var ws = _ws; _ws = null; try { ws?.Abort(); } catch (ObjectDisposedException) { } lock (_calls) foreach (var c in _calls.Values) c.Cancel(); }

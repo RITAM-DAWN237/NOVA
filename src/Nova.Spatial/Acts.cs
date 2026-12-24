@@ -33,7 +33,7 @@ public sealed partial class App
         _hudSince = _now;
         switch (id)
         {
-            case "close": if (Of(from) is { } p) { if (p is GuidePanel) Unguide(); p.Dismiss(); _s.Play("dismiss"); Rects(); } break;
+            case "close": if (Of(from) is { } p) { if (p is GuidePanel) Unguide(); if (p is CameraPanel && _online) _ = Send("camera.close"); p.Dismiss(); _s.Play("dismiss"); Rects(); } break;
             case "close.last": if (_panels.LastOrDefault(x => x.Leaving < 0 && x is not Review) is { } q) { if (q is GuidePanel) Unguide(); q.Dismiss(); _s.Play("dismiss"); Rects(); } break;
             case "clear": CloseAll(false); break;
             case "clear.all": if (_hud) { CloseAll(); Hud(false); } else CloseAll(); break;
@@ -58,8 +58,63 @@ public sealed partial class App
             case "still": _still = !_still; _eye.Still = _still; foreach (var x in _panels) x.Still = _still; break;
             case "mute": _s.Muted = !_s.Muted; if (_s.Muted) _s.Stop(); break;
             case "exit": if (_exitAt > 0) break; CloseAll(); Hud(false); _eye.Relax(); _eye.Set(State.Ambient); if (!_still) _s.Play("shutdown"); _eye.X.To = _w / 2f; _eye.Y.To = Bottom - 118; _eye.R.To = 1; _exitAt = _now + (_still || _s.Muted ? .4 : 1.9); break;
+            case "timer.pause":
+                if (Of(from) is TimerPanel tp && !tp.Done)
+                {
+                    var rem = tp.RemainingNow();
+                    var nextPaused = !tp.Paused;
+                    tp.Apply(tp.Label, tp.TotalSeconds, DateTimeOffset.Now.AddSeconds(rem), nextPaused, rem);
+                    if (_online) _ = Send("timer.pause", new { id = tp.Key, paused = nextPaused, remaining = rem });
+                }
+                break;
+            case "timer.extend":
+                if (Of(from) is TimerPanel tpe)
+                {
+                    var rem = tpe.Done ? 60 : tpe.RemainingNow() + 60;
+                    var tot = tpe.Done ? 60 : Math.Max(tpe.TotalSeconds, rem);
+                    tpe.Apply(tpe.Label, tot, DateTimeOffset.Now.AddSeconds(rem), tpe.Paused && !tpe.Done, rem);
+                    if (_online) _ = Send("timer.extend", new { id = tpe.Key, seconds = 60 });
+                }
+                break;
+            case "timer.cancel":
+                if (Of(from) is TimerPanel tpc)
+                {
+                    tpc.Dismiss(); Rects(); _s.Play("dismiss");
+                    if (_online) _ = Send("timer.cancel", new { id = tpc.Key });
+                }
+                break;
+            case "camera.snapshot":
+                if (Of("camera") is CameraPanel cps)
+                {
+                    cps.Status = "Snapshot saved.";
+                    if (_online) _ = Send("camera.snapshot");
+                }
+                break;
+            case "camera.screen":
+                if (Of("camera") is CameraPanel cpsc) { cpsc.Dismiss(); Rects(); _s.Play("dismiss"); }
+                _pit.Camera = false;
+                if (_online) _ = Send("camera.screen");
+                break;
+            case "camera.close":
+                if (Of("camera") is CameraPanel cpc) { cpc.Dismiss(); Rects(); _s.Play("dismiss"); }
+                _pit.Camera = false;
+                if (_online) _ = Send("camera.close");
+                break;
+            case "camera.lens_web":
+                if (Of("camera") is CameraPanel cpl) cpl.Status = "Copied for Google Lens — press Ctrl+V in browser";
+                if (_online) _ = Send("camera.lens_web");
+                break;
+            case "lens.copy":
+                if (Of("lens") is LensPanel lp && _online)
+                {
+                    var copy = lp.Summary.Length > 0 ? $"{lp.Query}\n{lp.Summary}" : lp.Query;
+                    _ = Send("lens.copy", new { text = copy });
+                    _s.Play("tick");
+                }
+                break;
             default:
-                if (from == "guide" && Of("guide") is GuidePanel gp && (id.StartsWith("tab.") || id.StartsWith("card."))) { var n = int.Parse(id[(id.IndexOf('.') + 1)..]); var (ta, ca) = id[0] == 't' ? (n, 0) : (gp.Tab, n); gp.Go(ta, id[0] == 't' ? -1 : ca); Touch(gp); Rects(); _s.Play("tick", .6f); if (_online) _ = Send("guide", new { tab = ta, card = ca }); }
+                if (from == "lens" && id.StartsWith("lens.open.") && int.TryParse(id[10..], out var li) && Of("lens") is LensPanel ol && li >= 0 && li < ol.Results.Length) { if (_online) _ = Send("lens.open", new { url = ol.Results[li].Url }); }
+                else if (from == "guide" && Of("guide") is GuidePanel gp && (id.StartsWith("tab.") || id.StartsWith("card."))) { var n = int.Parse(id[(id.IndexOf('.') + 1)..]); var (ta, ca) = id[0] == 't' ? (n, 0) : (gp.Tab, n); gp.Go(ta, id[0] == 't' ? -1 : ca); Touch(gp); Rects(); _s.Play("tick", .6f); if (_online) _ = Send("guide", new { tab = ta, card = ca }); }
                 else if (id.StartsWith("type.") && id.Length == 6) { _t.Type = (Type)Math.Clamp(id[5] - '0', 0, 2); foreach (var x in _panels.ToArray()) { x.Build(); Touch(x); } Rects(); }
                 else if (id.StartsWith("sound.")) _s.Play(id[6..]);
                 else if (id.StartsWith("show.")) { if (Of(id[5..]) is { Leaving: < 0 } x) { x.Dismiss(); _s.Play("dismiss"); Rects(); } else Demo(id[5..]); }
@@ -96,6 +151,33 @@ public sealed partial class App
                 var img = Path.Combine(Assets.Root, "demo", "gandhi.jpg");
                 Open(new Knowledge(_e, _t) { Demo = true, Title = "Mahatma Gandhi", Line_ = "Leader of India's independence movement", Image = File.Exists(img) ? img : null, Facts = [new("Born", "2 October 1869, Porbandar"), new("Died", "30 January 1948, New Delhi"), new("Known for", "Nonviolent resistance"), new("हिन्दी", "मोहनदास करमचंद गांधी")], Source = "Text: Wikipedia", Credit = "Photo: public domain, Wikimedia Commons" }); break;
             case "system": Open(new Instrument(_e, _t)); break;
+            case "timer":
+            {
+                var tp = new TimerPanel(_e, _t) { Key = "demo", Demo = true };
+                tp.Apply("Focus session", 90, DateTimeOffset.Now.AddSeconds(90), false);
+                Open(tp); break;
+            }
+            case "camera":
+            {
+                var cp = new CameraPanel(_e, _t) { Demo = true, Status = "Preview mode — say 'open camera' for live feed" };
+                cp.SetBoxes([new("Demo Object", 260, 220, 420, 520)], _now, 60);
+                Open(cp); break;
+            }
+            case "lens":
+            {
+                Open(new LensPanel(_e, _t)
+                {
+                    Demo = true,
+                    Query = "Logitech MX Master 3S",
+                    Mode = "product",
+                    Summary = "Ergonomic wireless mouse with 8K DPI sensor, MagSpeed wheel, and USB-C fast charging.",
+                    Results =
+                    [
+                        new("Logitech MX Master 3S – Official Specs", "logitech.com", "8000 DPI Darkfield sensor, quiet clicks, multi-device Flow.", "https://www.logitech.com"),
+                        new("MX Master 3S Review & Price Comparison", "rtings.com", "Top-rated productivity mouse with 70-day battery life.", "https://www.rtings.com"),
+                    ],
+                }); break;
+            }
             case "research":
                 _s.Play("research", .8f); Open(new Research(_e, _t) { Demo = true, Question = "Does the new phone slow down?", Finding = "It slows by about a fifth after ten minutes of 4K recording. Short clips are unaffected.", From = [("Lab test", "Frame rate drops after 10 minutes at 25 °C", true), ("Owner forum", "Says it never slows; no test given", false), ("Maker's notes", "Thermal limit applies above 4K 60", true)] }); break;
             case "steps":
@@ -213,6 +295,67 @@ public sealed partial class App
             case "pointer.press": _press = 0; break;
             case "pointer.mark": if (_hud) Hud(false); _leaveAt = 0; _markKind = d.Str("kind") ?? "box"; _mark = ((float)d.Num("x")!, (float)d.Num("y")!, (float)d.Num("w")!, (float)d.Num("h")!, d.Str("label")); _markAge = 0; break;
             case "pointer.clear": if (d.Bool("now") == true) { _leaveAt = 0; _mark = null; _cursor = _cursorTo = null; } else if (_cursor != null || _mark != null) _leaveAt = _now + (_cursor != null ? 1.8 : Math.Max(.35, 1.0 - _markAge)); break; // it lingers a moment, so the owner sees where it worked
+            case "timer.set": UpsertTimer(d); break;
+            case "timer.cancel": if (d.Str("id") is { Length: > 0 } tid && Of("timer." + tid) is { Leaving: < 0 } tp) { tp.Dismiss(); Rects(); _s.Play("dismiss"); } break;
+            case "timer.done": if (d.Str("id") is { Length: > 0 } did && Of("timer." + did) is TimerPanel dtp) { dtp.MarkDone(); dtp.Until = _now + 22; _s.Play("warning"); } break;
+            case "camera.state":
+            {
+                var open = d.Bool("open") == true;
+                _pit.Camera = open;
+                var err = d.Str("error");
+                if (open)
+                {
+                    var cp = Of("camera") as CameraPanel ?? (CameraPanel)Open(new CameraPanel(_e, _t));
+                    cp.Error = null;
+                    cp.Active = true;
+                    cp.Status = d.Str("device") is { Length: > 0 } dv ? $"Live · {dv}" : "Streaming to Gemini Vision";
+                }
+                else if (!string.IsNullOrEmpty(err))
+                {
+                    var cp = Of("camera") as CameraPanel ?? (CameraPanel)Open(new CameraPanel(_e, _t));
+                    cp.Error = err;
+                    cp.Active = false;
+                }
+                else if (Of("camera") is CameraPanel { Leaving: < 0, Demo: false } closeCam)
+                {
+                    closeCam.Dismiss();
+                    Rects();
+                }
+                break;
+            }
+            case "camera.frame":
+                if (d.Str("path") is { Length: > 0 } camPath && Of("camera") is CameraPanel { Leaving: < 0 } camP)
+                    camP.QueueFrame(camPath, (int)(d.Num("seq") ?? 0));
+                break;
+            case "camera.boxes":
+                if (Of("camera") is CameraPanel { Leaving: < 0 } boxP && d.TryGetProperty("boxes", out var barr) && barr.ValueKind == JsonValueKind.Array)
+                {
+                    var list = new List<HudBox>();
+                    foreach (var it in barr.EnumerateArray())
+                        if (it.Str("label") is { Length: > 0 } lb)
+                            list.Add(new HudBox(lb, (float)(it.Num("x") ?? 0), (float)(it.Num("y") ?? 0), (float)(it.Num("w") ?? 100), (float)(it.Num("h") ?? 100)));
+                    boxP.SetBoxes([.. list], _now, 12);
+                }
+                break;
+            case "lens.result":
+            {
+                var hits = new List<LensCard>();
+                if (d.TryGetProperty("results", out var rarr) && rarr.ValueKind == JsonValueKind.Array)
+                    foreach (var it in rarr.EnumerateArray())
+                        if (it.Str("title") is { Length: > 0 } rt && it.Str("url") is { Length: > 0 } ru)
+                            hits.Add(new LensCard(rt, it.Str("domain") ?? "", it.Str("snippet") ?? "", ru));
+                var img = d.Str("image");
+                Open(new LensPanel(_e, _t)
+                {
+                    Image = img,
+                    Query = d.Str("query") ?? "Lens Search",
+                    Mode = d.Str("mode") ?? "info",
+                    Summary = d.Str("summary") ?? "",
+                    Results = [.. hits],
+                });
+                _s.Play("reveal");
+                break;
+            }
             // These wait their turn behind the window itself, which is read from disk first.
             case "guide.at" or "guide.rest" when !_inTurn: Disk(n, () => Draw(() => { _inTurn = true; try { Event(n, d); } finally { _inTurn = false; } })); break;
             case "guide.at": if (Of("guide") is GuidePanel { Leaving: < 0 } gp) { gp.Talking = true; var t0 = gp.Tab; gp.Go((int)(d.Num("tab") ?? 0), (int)(d.Num("card") ?? -1)); if (gp.Tab != t0) { _s.Play("tick", .6f); Touch(gp); Rects(); } Lead(); } break;
@@ -223,6 +366,25 @@ public sealed partial class App
     bool _guiding, _inTurn;
     /// <summary>Takes the pointer to what is being talked about. It moves over NOVA's own window only, and never touches the owner's mouse.</summary>
     void Lead() { if (Of("guide") is not GuidePanel { Leaving: < 0 } p || p.Spot() is not { } at) return; _guiding = true; _mark = null; _leaveAt = 0; _cursorFrom = _cursor ?? new(_eye.X.V, _eye.Y.V); _cursorTo = new(p.X.To + at.X, p.Y.To + at.Y); _cursorT = 0; }
+    void UpsertTimer(JsonElement d)
+    {
+        if (d.Str("id") is not { Length: > 0 } id) return;
+        var label = d.Str("label") ?? "Timer";
+        var total = Math.Max(1, d.Num("totalSeconds") ?? 60);
+        var paused = d.Bool("paused") == true;
+        var rem = d.Num("remainingSeconds");
+        var endsAt = d.TryGetProperty("endsAt", out var ev) && DateTimeOffset.TryParse(ev.ToString(), out var parsed)
+            ? parsed
+            : DateTimeOffset.Now.AddSeconds(rem ?? total);
+        if (Of("timer." + id) is TimerPanel { Leaving: < 0 } existing)
+        {
+            existing.Apply(label, total, endsAt, paused, rem);
+            return;
+        }
+        var panel = new TimerPanel(_e, _t) { Key = id };
+        panel.Apply(label, total, endsAt, paused, rem);
+        Open(panel);
+    }
     static string? Map(string? n) => n switch { "listen" => "listen", "heard" => "wake", "start" => "task", "reveal" => "reveal", "tick" or "agent" => "tick", "done" => "done", "warn" or "error" => "warning", "dismiss" => "dismiss", _ => null };
 
     /// <summary>Checks a scene and reads its picture away from the drawing thread, then shows it.</summary>

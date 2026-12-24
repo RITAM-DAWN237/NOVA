@@ -17,7 +17,16 @@ public static class Program
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Info("FATAL " + e.ExceptionObject); TaskScheduler.UnobservedTaskException += (_, e) => { Log.Error("background", e.Exception); e.SetObserved(); };
         // Only the owner's own NOVA may touch the PC's power. A trial copy runs on borrowed data or another pipe.
         Nova.Hands.HandsService.InputArmed = true; Nova.Hands.HandsService.PowerArmed = Environment.GetEnvironmentVariable("NOVA_DATA") == null && Environment.GetEnvironmentVariable("NOVA_PIPE") == null;
-        try { var k = new Kernel(Paths.Data); if (Environment.GetEnvironmentVariable("NOVA_NO_VOICE") == null) { var v = new Voice.Conversation(k); k.Voice = v; v.Arm(); } using var host = new Host(k); await host.Run(); return 0; } catch (Exception e) { Log.Error("start", e); return 1; }
+        try
+        {
+            var k = new Kernel(Paths.Data);
+            if (Environment.GetEnvironmentVariable("NOVA_NO_VOICE") == null) { var v = new Voice.Conversation(k); k.Voice = v; v.Arm(); }
+            using (var host = new Host(k)) await host.Run();
+            // Ensure no orphaned audio/ONNX thread can keep NovaCore alive as a zombie after shutdown.
+            Environment.Exit(0);
+            return 0;
+        }
+        catch (Exception e) { Log.Error("start", e); return 1; }
     }
 }
 
@@ -69,6 +78,43 @@ public sealed class Host : IDisposable
         k.Parts.Finished += id => { if (id.StartsWith("mind.")) { k.Settings.Set("mind.size", id[5..], Origin.Owner); k.Local.Reload(); } k.Show(new("notice", [new Notice(Parts.Standard.First(p => p.Id == id).Name + " is ready.")], null, 8)); };
         k.On("audio", async _ => await Nova.Voice.Devices.List());
         k.On("vision.cursor", _ => Task.FromResult<object?>(Vision.InspectCursor(k.Voice?.LastFrame)));
+        k.On("camera.status", _ => Task.FromResult<object?>(new { open = k.Camera.Open, error = k.Camera.LastError }));
+        k.On("camera.open", async _ => { var (ok, msg) = await k.Camera.Start(); k.Voice?.PulseVision(); return new { ok, message = msg }; });
+        k.On("camera.close", _ => { k.Camera.Stop(); k.Voice?.PulseVision(); return Done; });
+        k.On("camera.screen", _ => { k.Camera.Stop(); if (k.Voice != null) { k.Voice.VisionOn = true; k.Voice.PulseVision(); } return Done; });
+        k.On("camera.snapshot", async a => { var path = await k.Camera.SaveSnapshot(a.Str("label")); return new { ok = path != null, path }; });
+        k.On("camera.lens_web", async _ =>
+        {
+            var jpg = await k.Camera.CaptureFrame(maxDim: 1280, quality: 0.86) ?? k.Camera.LastJpeg;
+            var path = await k.Camera.SaveSnapshot("lens");
+            var copied = jpg != null && await LensSearch.CopyJpegToClipboard(jpg);
+            if (copied) await k.Hands.Browse("https://lens.google.com/", _stop.Token);
+            k.Pipe.Broadcast("lens.result", new
+            {
+                image = path,
+                query = "Google Lens Visual Search",
+                mode = "lens",
+                summary = copied ? "Snapshot copied to your clipboard. Press Ctrl+V in Google Lens to find exact visual matches — or ask me 'what is this and search online'." : "Couldn't copy snapshot yet. Ask me 'what is this and search online' while the camera is active.",
+                results = Array.Empty<object>(),
+            });
+            return new { ok = copied, path };
+        });
+        k.On("lens.open", async a =>
+        {
+            var u = a.Str("url") ?? "";
+            if (LensSearch.IsSafeHttps(u)) await k.Hands.Browse(u, _stop.Token);
+            return Done;
+        });
+        k.On("lens.copy", a =>
+        {
+            var txt = a.Str("text") ?? "";
+            if (txt.Length > 0) SystemKit.ClipboardSet(txt);
+            return Done;
+        });
+        k.On("timers", _ => Task.FromResult<object?>(k.Reminders.ActiveTimers()));
+        k.On("timer.cancel", a => { if (a.Str("id") is { Length: > 0 } id) k.Reminders.Cancel(id); return Done; });
+        k.On("timer.extend", a => { if (a.Str("id") is { Length: > 0 } id) k.Reminders.Extend(id, TimeSpan.FromSeconds(Math.Clamp(a.Num("seconds") ?? 60, 5, 86400))); return Done; });
+        k.On("timer.pause", a => { if (a.Str("id") is { Length: > 0 } id) k.Reminders.TogglePause(id, a.Bool("paused"), a.Num("remaining")); return Done; });
         k.On("speaker.status", _ => Task.FromResult<object?>(k.Voice is Voice.Conversation cv ? cv.Speaker.Status() : new { modelInstalled = Voice.SpeakerId.ModelInstalled, enrolled = false, active = false }));
         k.On("speaker.enroll", async a =>
         {
@@ -139,6 +185,7 @@ public sealed class Host : IDisposable
     {
         if (Interlocked.Exchange(ref _terminating, 1) != 0) return;
         Log.Info("terminate requested; shutting down NOVA completely");
+        k.Camera.Stop();
         k.Assistant.Interrupt();
         k.Voice?.Hush();
         k.Pipe.Broadcast("clear");

@@ -19,7 +19,7 @@ public sealed class Readings
 /// </summary>
 public sealed class Cockpit(Engine e, Words w) : Panel(e, w)
 {
-    public override string Id => "cockpit"; public float B, Cx; public bool Online, Mic, Vision; public string VoiceState = "Voice off"; public Readings R = new(); public Spring In = new(0, 7, 1);
+    public override string Id => "cockpit"; public float B, Cx; public bool Online, Mic, Vision, Camera; public string VoiceState = "Voice off"; public Readings R = new(); public new Spring In = new(0, 7, 1);
     public override void Build() { } protected override void Paint() { }
     static Vector2 V(float x, float y) => new(x, y);
     void Plate(string key, Vector2[] p, float z = 0) { if (In.V > .02f) E.Put(Fx.Metal, E.Shape("hud." + key, () => Forge.Plate(p, 16, 2.6f)), Matrix4x4.CreateTranslation(0, 0, z), Vector4.Lerp(new(.030f, .072f, .135f, 1), new(.110f, .020f, .030f, 1), E.Crimson).Al(In.V), new(1, .62f, 0, 0)); }
@@ -58,7 +58,7 @@ public sealed class Cockpit(Engine e, Words w) : Panel(e, w)
         E.World = Matrix4x4.Identity; E.Alpha = 1;
     }
 
-    void Clock(float q, Vector4 c, Vector4 pale)
+    new void Clock(float q, Vector4 c, Vector4 pale)
     {
         float cx = E.W / 2f, y = -(1 - Mo.Out(q)) * 90; E.World = Matrix4x4.CreateTranslation(-Lean.X * 6, y - Lean.Y * 4, 0); E.Layer(); E.Alpha = q;
         Plate("crown", [V(cx - 214, 0), V(cx + 214, 0), V(cx + 180, 27), V(cx - 180, 27)]); E.Quad(Fx.Glass, cx - 150, 30, 300, 92, Tone.Ice, new(1, 2, Dense, 22), new(300, 92, .8f, 0));
@@ -73,6 +73,7 @@ public sealed class Cockpit(Engine e, Words w) : Panel(e, w)
         E.Layer(); E.Alpha = q; float y = 38; E.World = Matrix4x4.CreateTranslation(-Lean.X * 6, -Lean.Y * 4, 0); void Tag(float x, string icon, string s, Vector4 c, bool right) { var b = T.Set(s, Role.Label, 14.5f, 260, 1); float w = b.W + 46, x0 = right ? x - w : x; E.Quad(Fx.Glass, x0, y, w, 30, Tone.Ice, new(1, right ? 1 : 0, Dense, 9), new(w, 30, 1, 0)); Text(icon, Role.Icon, 15, x0 + 12, y + 7, 30, c, lines: 1, hot: 0, z: -2); Text(s, Role.Label, 14.5f, x0 + 34, y + 5, 260, Tone.Ice, lines: 1, hot: 0, z: -2); }
         Tag(262, "\uE720", Mic ? "Microphone open" : VoiceState, Mic ? Tone.Good : Ink, false);
         if (Vision) { var vb = T.Set(Mic ? "Microphone open" : VoiceState, Role.Label, 14.5f, 260, 1); Tag(262 + vb.W + 58, "\uE7B3", "Vision live", Accent, false); }
+        if (Camera) { var mb = T.Set(Mic ? "Microphone open" : VoiceState, Role.Label, 14.5f, 260, 1); var ox = 262 + mb.W + 58 + (Vision ? T.Set("Vision live", Role.Label, 14.5f, 260, 1).W + 58 : 0); Tag(ox, "\uE722", "Camera open", Tone.Good, false); }
         if (R.Battery >= 0) Tag(E.W - 262, R.Charging ? "\uE83E" : "\uE83F", $"Battery {R.Battery}%", R.Battery < 20 && !R.Charging ? Tone.Amber : Ink, true);
         else Tag(E.W - 262, Online ? "\uE701" : "\uEB55", Online ? "Core connected" : "Core not running", Online ? Ink : Tone.Amber, true); E.Alpha = 1;
     }

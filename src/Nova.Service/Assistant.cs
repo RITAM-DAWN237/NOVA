@@ -130,7 +130,7 @@ public sealed partial class Assistant(Kernel k)
         {
             case "terminate":
                 k.Terminate?.Invoke();
-                return Say("Terminating NOVA. Open me manually when you need me again.", "NOVA band ho raha hai. Jab zaroorat ho, phir se open kijiye.", "नोवा पूरी तरह बंद हो रहा है। जब ज़रूरत हो, फिर से खोलिए।");
+                return Say("Going to sleep. Open me manually when you need me again.", "NOVA so raha hai. Jab zaroorat ho, phir se open kijiye.", "नोवा बंद हो रहा है। जब ज़रूरत हो, फिर से खोलिए।");
             case "resume": k.Guardian.Resume(Origin.Owner); return Say("I'm working again.", "Main wapas kaam par hoon.", "मैं फिर से काम पर हूँ।");
             case "undo":
                 if (!_undo.TryPop(out var u)) return Say("There's nothing to undo.", "Undo karne ko kuch nahi hai.", "वापस करने के लिए कुछ नहीं है।");
@@ -458,4 +458,39 @@ public sealed class Run
     /// play, only addresses that were handed over as they are may be visited.
     /// </summary>
     public bool MayVisit(string url) => !Private && !Tainted || _given.Contains(url.TrimEnd('.', ',', ';'));
+
+    static readonly HashSet<string> CommonHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "whatsapp.com", "google.com", "youtube.com", "youtu.be", "chess.com", "lichess.org",
+        "github.com", "reddit.com", "wikipedia.org", "stackoverflow.com", "chatgpt.com", "openai.com",
+        "claude.ai", "anthropic.com", "x.com", "twitter.com", "instagram.com", "linkedin.com",
+        "amazon.in", "amazon.com", "netflix.com", "spotify.com", "discord.com", "notion.so",
+        "gmail.com", "microsoft.com", "apple.com", "bing.com", "duckduckgo.com", "canva.com", "figma.com",
+    };
+
+    /// <summary>
+    /// Allows visibly opening clean, owner-requested sites/searches in the browser (url.open) even after
+    /// screen_look/memory_search tainted the session, while still blocking suspicious or secret-bearing URLs.
+    /// </summary>
+    public bool MayOpen(string url)
+    {
+        if (MayVisit(url)) return true;
+        if (Foreign) return false;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || u.Scheme != "https") return false;
+        // Reject credential-bearing URLs, raw IP addresses, and punycode homographs.
+        if (u.UserInfo.Length > 0 || u.HostNameType != UriHostNameType.Dns || u.Host.Contains("xn--", StringComparison.OrdinalIgnoreCase)) return false;
+        // Never silently open URLs carrying secret-like tokens or oversized data blobs in the query string.
+        var q = u.Query;
+        if (q.Length > 180 || Regex.IsMatch(q, @"(password|passcode|token|api[_-]?key|secret|otp|cvv|sk-|gsk_|AIza|ghp_)", RegexOptions.IgnoreCase)) return false;
+        var host = u.Host.ToLowerInvariant().TrimStart('.');
+        var parts = host.Split('.');
+        var root = parts.Length >= 2 ? $"{parts[^2]}.{parts[^1]}" : host;
+        var brand = parts.Length >= 2 ? parts[^2] : host;
+        var recent = Recent.ToLowerInvariant();
+        if (CommonHosts.Contains(root)) return true;
+        // Allow opening clean HTTPS homepages/simple paths (no query params, no secrets) on the owner's request.
+        if (q.Length == 0 && u.AbsolutePath.Length <= 48 && Regex.IsMatch(brand, @"^[a-z0-9-]{2,40}$")) return true;
+        if (brand.Length >= 4 && recent.Contains(brand) && u.AbsolutePath.Length <= 60) return true;
+        return false;
+    }
 }

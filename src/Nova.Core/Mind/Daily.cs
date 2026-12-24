@@ -19,7 +19,7 @@ static class Daily
     /// <summary>Checked before everything else. Each pattern covers a whole sentence, so none can swallow a longer request.</summary>
     public static readonly (string, string)[] First =
     [
-        ("rest", $@"^(band ho ja\w*|बंद हो जा\S*|stop listening|don't listen|go to sleep|so ja\w*|सो जा\S*|sunna band|सुनना बंद|that'?s all|bas itna hi|बस इतना ही){Do}{End}"),
+        ("rest", $@"^(band ho ja\w*|बंद हो जा\S*|stop listening|don't listen|sunna band|सुनना बंद|that'?s all|bas itna hi|बस इतना ही){Do}{End}"),
         ("stop", $@"^((wait|no|ok|okay|hey|arre|अरे)[, ]+)?(stop|stop it|stop that|stop scrolling|ruko|ruk jao|रुको|रुक जाओ)( now)?{End}|^(cancel|stop|abort) (everything|all( of it)?|it all|all that|sab|sab kuch){End}|^(sab|sab kuch|सब|सब कुछ) (cancel|roko|rok do|रोको|रोक दो){Do}{End}"),
         ("volume", $@"^(it'?s|it is|that'?s|this is|the (music|sound|volume|video) is)( far| way| much| a bit| a little)* too (?<dir>loud|quiet|soft)( in here| here| now| for a call| for me)*{End}|^(turn|bring|put) (the |my )?(volume|sound|music|it) (?<dir>up|down)( a (bit|little)| some)?( by (?<by>\d+)( ?%| percent)?)?{End}|^(turn|bring) (?<dir>up|down) (the |my )?(volume|sound|music)( a (bit|little))?{End}|^(the )?(volume|sound) (?<dir>up|down)( a (bit|little))?( by (?<by>\d+)( ?%| percent)?)?{End}|^(?<dir>increase|raise|reduce|lower|decrease) (the |my )?(volume|sound)( a (bit|little))?( by (?<by>\d+)( ?%| percent)?)?{End}"
             + $@"|^(set |put |make |keep |change )?(the |my )?(volume|sound) (to |at |ko |level )?(?<set>\d{{1,3}})( ?%| percent| par| pe)*{Do}{End}|^(?<dir>mute|unmute) (the |my )?(sound|volume|audio|computer|pc|speakers?){End}|^(make it )?(a (bit|little) )?(?<dir>louder|quieter|softer){End}"

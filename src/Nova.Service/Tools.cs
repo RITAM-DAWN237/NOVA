@@ -16,8 +16,8 @@ public static class Tools
     public static bool Outside(string tool) => Strangers.Contains(tool);
     public static string Doing(string tool) => tool switch
     {
-        "web_read" => "Reading a page", "news_search" => "Checking the news", "look_up" => "Looking it up", "github_search" => "Searching GitHub", "app_open" => "Opening an app", "page_open" => "Opening a page", "press" => "Pressing it", "screen_act" => "Acting on screen", "screen_zoom" => "Zooming in", "cursor_look" => "Checking under your cursor", "point_at" => "Pointing it out", "vision_mode" => "Changing screen vision", "clipboard" => "Using the clipboard", "brightness" => "Changing brightness", "system_status" => "Checking system health", "alarm" => "Managing alarms", "file_read" => "Reading a file", "file_write" => "Writing a file", "shell_run" => "Running a command", "chess_move" => "Making the move", "type_text" => "Typing", "screen_look" => "Looking at the screen", "scroll" => "Scrolling", "plan_read" => "Checking your plan", "task_add" or "task_set" => "Updating your tasks",
-        "memory_search" => "Remembering", "memory_save" => "Saving that", "mail_search" or "mail_read" => "Reading your mail", "mail_draft" => "Writing a draft", "calendar_read" => "Checking your calendar", "chat_search" or "chat_read" => "Looking through earlier conversations", "show" => "Putting it on screen", "videos_latest" => "Checking the channel", "media" => "Using the player", "volume" => "Changing the volume", "window" => "Arranging windows", "file_find" => "Looking for the file", "file_open" => "Opening a file", "remind" => "Setting a reminder", "weather" => "Checking the weather", "video_plan" => "Planning the video", _ => "Working on it",
+        "web_read" => "Reading a page", "web_search" => "Searching the web", "news_search" => "Checking the news", "look_up" => "Looking it up", "github_search" => "Searching GitHub", "app_open" => "Opening an app", "page_open" => "Opening a page", "press" => "Pressing it", "screen_act" => "Acting on screen", "screen_zoom" => "Zooming in", "cursor_look" => "Checking under your cursor", "point_at" => "Pointing it out", "vision_mode" => "Switching vision mode", "camera_look" => "Looking through the camera", "camera_mark" => "Marking objects", "camera_lens" => "Searching what I see", "clipboard" => "Using the clipboard", "brightness" => "Changing brightness", "system_status" => "Checking system health", "alarm" => "Managing alarms", "timer" => "Setting a timer", "file_read" => "Reading a file", "file_write" => "Writing a file", "shell_run" => "Running a command", "chess_move" => "Making the move", "type_text" => "Typing", "screen_look" => "Looking at the screen", "scroll" => "Scrolling", "plan_read" => "Checking your plan", "task_add" or "task_set" => "Updating your tasks",
+        "memory_search" => "Remembering", "memory_save" => "Saving that", "rule_save" => "Saving your rule", "rule_list" => "Checking your rules", "rule_remove" => "Removing a rule", "mail_search" or "mail_read" => "Reading your mail", "mail_draft" => "Writing a draft", "calendar_read" => "Checking your calendar", "chat_search" or "chat_read" => "Looking through earlier conversations", "show" => "Putting it on screen", "videos_latest" => "Checking the channel", "media" => "Using the player", "volume" => "Changing the volume", "window" => "Arranging windows", "file_find" => "Looking for the file", "file_open" => "Opening a file", "remind" => "Setting a reminder", "weather" => "Checking the weather", "video_plan" => "Planning the video", _ => "Working on it",
     };
 
     /// <summary>Tools that do something to a window, so they are judged by what the owner said.</summary>
@@ -100,7 +100,26 @@ public static class Tools
             new("github_search", "Public GitHub repositories by popularity.", Obj(new { query = S("topic") }, "query"), async (e, c) => Wrap("GitHub", string.Join("\n", (await Feeds.Repos(Need(e, "query"), c)).Take(8).Select(r => $"{r.Name} | {r.Stars} stars | updated {r.Updated:d MMM yyyy} | {r.About} | {r.Url}")))),
             new("web_read", "Read the text of one public web page.", Obj(new { url = S("full address") }, "url"), async (e, c) => run.MayVisit(Need(e, "url")) ? Wrap(Need(e, "url"), Web.Plain(await Web.Text(Need(e, "url"), c: c))) : "I only read addresses that you or a source gave exactly, because a composed one could carry private information out."),
             new("app_open", "Open a program on this PC, or bring it to the front.", Obj(new { app = S("its name") }, "app"), async (e, c) => { var x = Need(e, "app"); var r = await Act("app.launch", new { app = x }, $"Open {x}", t => k.Hands.Open(x, t), c); if (Desk.Find(x) is { } w) run.On(w.Handle); return r; }),
-            new("page_open", "Open a web page in the owner's browser.", Obj(new { url = S("full address") }, "url"), (e, c) => { var u = Need(e, "url"); return Act(run.MayVisit(u) ? "url.open" : "data.share", new { host = u }, $"Open {u}", t => k.Hands.Browse(u, t), c); }),
+            new("page_open", "Open a web page directly in the owner's browser in ONE step (e.g. 'https://web.whatsapp.com', 'https://www.youtube.com', 'https://www.chess.com'). Use this instead of manually clicking New Tab and typing URLs.", Obj(new { url = S("full https:// address") }, "url"), (e, c) => { var u = Need(e, "url"); if (!u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !u.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) u = "https://" + u; var safe = run.MayOpen(u); return Act(safe ? "url.open" : "data.share", new { host = u }, $"Open {u}", t => k.Hands.Browse(u, t), c, named: safe && !run.Foreign); }),
+            new("web_search", "Search Google, YouTube, GitHub, Wikipedia, Reddit, or StackOverflow directly in the owner's browser in ONE step (no need to click New Tab, type, and press Enter). Use this for any 'search X' or 'find X on YouTube' request.", Obj(new { query = S("what to search for"), site = new { type = "string", @enum = new[] { "google", "youtube", "github", "wikipedia", "reddit", "stackoverflow" }, description = "defaults to google" } }, "query"), (e, c) =>
+            {
+                var q = Need(e, "query").Trim();
+                if (q.Length > 120) q = q[..120];
+                var site = (e.Str("site") ?? "google").ToLowerInvariant();
+                var enc = Uri.EscapeDataString(q);
+                var url = site switch
+                {
+                    "youtube" => $"https://www.youtube.com/results?search_query={enc}",
+                    "github" => $"https://github.com/search?q={enc}",
+                    "wikipedia" => $"https://en.wikipedia.org/wiki/Special:Search?search={enc}",
+                    "reddit" => $"https://www.reddit.com/search/?q={enc}",
+                    "stackoverflow" => $"https://stackoverflow.com/search?q={enc}",
+                    _ => $"https://www.google.com/search?q={enc}",
+                };
+                var clean = !System.Text.RegularExpressions.Regex.IsMatch(q, @"password|passcode|token|api.?key|secret|otp|cvv|\b(?:\d[ -]?){12,19}\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                var safe = clean && (run.MayOpen(url) || !run.Foreign && Onscreen.Fits(q, run.Recent) >= 0.55);
+                return Act(safe ? "url.open" : "data.share", new { host = url, query = q, site }, $"Search {site} for “{q}”", t => k.Hands.Browse(url, t), c, named: safe);
+            }),
             new("screen_look", "See inside any open app: its title and a numbered list of every button, link, chat, message, file name, text and field visible now. Use it before pressing, and whenever they ask what is on screen. Name the app whenever they mention one, such as WhatsApp. Look again after scrolling or pressing.", Obj(new { app = S("only if they named another open window") }), async (e, c) =>
             {
                 var f = Where(e); if (f == null) return Absent(e); if (Down(f) is { } no) return no;
@@ -138,14 +157,33 @@ public static class Tools
                 var app = Desk.Name(Desk.Of(target));
                 var rawLabel = e.Str("label");
                 var snappedNote = "";
-                if (action is "click" or "right_click" or "hover" or "move" or "double_click" && !string.IsNullOrWhiteSpace(rawLabel))
+                Target? snappedTarget = null;
+                if (action is "click" or "right_click" or "hover" or "move" or "double_click")
                 {
-                    var snap = await k.Hands.SnapToLabel(target, px, py, rawLabel, c);
-                    if (snap != null)
+                    if (!string.IsNullOrWhiteSpace(rawLabel))
                     {
-                        var moved = (int)Math.Round(Math.Sqrt(Math.Pow(snap.Cx - px, 2) + Math.Pow(snap.Cy - py, 2)));
-                        px = snap.Cx; py = snap.Cy;
-                        snappedNote = $" [snapped via {snap.Method} to “{snap.Name}” Δ{moved}px]";
+                        var snap = await k.Hands.SnapToLabel(target, px, py, rawLabel, c);
+                        if (snap != null)
+                        {
+                            snappedTarget = snap;
+                            // Wide links (e.g. Google Search results) often have blank whitespace at their horizontal center; aim near the left title text.
+                            int sx = snap.Kind == "link" && snap.W > 240 ? snap.X + Math.Min(90, snap.W / 4) : snap.Cx;
+                            int sy = snap.Kind == "link" && snap.H > 56 ? snap.Y + Math.Min(26, snap.H / 3) : snap.Cy;
+                            var moved = (int)Math.Round(Math.Sqrt(Math.Pow(sx - px, 2) + Math.Pow(sy - py, 2)));
+                            px = sx; py = sy;
+                            snappedNote = $" [snapped via {snap.Method} ({snap.Kind}) to “{snap.Name}” Δ{moved}px]";
+                        }
+                    }
+                    else if (k.LastPointed is { } lp && (DateTime.UtcNow - lp.At).TotalSeconds < 35 && lp.Window == target)
+                    {
+                        // Follow-up "open it" / "click it" right after point_at: snap directly to the exact highlighted element.
+                        int lcx = lp.X + lp.W / 2, lcy = lp.Y + lp.H / 2;
+                        var dist = Math.Sqrt(Math.Pow(lcx - px, 2) + Math.Pow(lcy - py, 2));
+                        if (dist <= 360)
+                        {
+                            px = lcx; py = lcy;
+                            snappedNote = $" [snapped to last pointed “{lp.Label}” Δ{(int)Math.Round(dist)}px]";
+                        }
                     }
                 }
                 var desc = rawLabel is { Length: > 0 } lbl ? $"{action} “{lbl}” in {app}" : $"{action} in {app}";
@@ -166,15 +204,21 @@ public static class Tools
                 {
                     res = await Act("input.act", new { app, action, x = px, y = py, space, label = rawLabel }, desc, async t =>
                     {
+                        // For real clickable UIA links/buttons, invoke them via Press() first so wide multi-line links always activate cleanly.
+                        if (action == "click" && snappedTarget is { Method: "uia", Kind: "link" or "button" or "menu item" or "tab" })
+                        {
+                            var invoked = await k.Hands.Press(snappedTarget, t, "click");
+                            if (invoked.Ok) return invoked with { Message = invoked.Message + snappedNote };
+                        }
                         var before = Vision.SamplePatch(px, py, 56);
                         var o = await k.Hands.ClickAt(target, px, py, action, t);
                         if (!o.Ok) return o;
-                        await Task.Delay(180, t);
+                        await Task.Delay(220, t);
                         var diff = Vision.PatchDiff(before, Vision.SamplePatch(px, py, 56));
                         var changed = diff > 1.8;
                         return action is "hover" or "move" || changed
                             ? o with { Message = o.Message + snappedNote, Verified = true }
-                            : new(true, o.Message + snappedNote + $" [pixel diff {diff:0.0} — if nothing happened, call screen_zoom near ({nx:0},{ny:0}) and re-aim with space='zoom'.]", false, o.Evidence);
+                            : new(true, o.Message + snappedNote + $" [screen did NOT change (diff {diff:0.0}) — do NOT repeat this exact click; try press(name=...) or screen_zoom near ({nx:0},{ny:0}).]", false, o.Evidence);
                     }, c, named: named);
                 }
                 return res;
@@ -207,7 +251,7 @@ public static class Tools
                 var ok = await k.Voice.SendFrame(zoom);
                 return ok ? $"Zoomed view sent (covering pixels {zoom.Left},{zoom.Top} to {zoom.Left + zoom.Width},{zoom.Top + zoom.Height}{(grid ? ", with 0..1000 grid labels" : "")}). Read the target coordinates on this zoomed crop and call screen_act/point_at with space='zoom'." : "NOT DONE. Live vision session isn't connected.";
             }),
-            new("point_at", "Guide mode: move NOVA's visual cursor and draw a temporary highlight mark (ring, box, arrow, underline, or spotlight) at normalized 0..1000 coordinates WITHOUT clicking or moving the owner's mouse. Pass space='zoom' if reading from the latest screen_zoom/cursor_look crop.", Obj(new { x = new { type = "number", description = "normalized 0..1000 center X" }, y = new { type = "number", description = "normalized 0..1000 center Y" }, w = new { type = "number", description = "optional normalized width (default 60)" }, h = new { type = "number", description = "optional normalized height (default 45)" }, space = new { type = "string", @enum = new[] { "screen", "zoom" } }, kind = new { type = "string", @enum = new[] { "ring", "box", "arrow", "underline", "spotlight" } }, label = S("short caption shown beside the highlight"), seconds = new { type = "integer", description = "how long to show it (default 5)" } }, "x", "y"), (e, c) =>
+            new("point_at", "Guide mode: move NOVA's visual cursor and draw a temporary highlight mark (ring, box, arrow, underline, or spotlight) at normalized 0..1000 coordinates WITHOUT clicking or moving the owner's mouse. Always pass the exact visible text in label (e.g. 'Bluetooth', 'Your Chrome') so NOVA snaps the highlight to the exact UI Automation / OCR bounding box with 0-pixel error. Pass space='zoom' if reading from the latest screen_zoom/cursor_look crop.", Obj(new { x = new { type = "number", description = "normalized 0..1000 center X" }, y = new { type = "number", description = "normalized 0..1000 center Y" }, w = new { type = "number", description = "optional normalized width (default 60)" }, h = new { type = "number", description = "optional normalized height (default 45)" }, space = new { type = "string", @enum = new[] { "screen", "zoom" } }, kind = new { type = "string", @enum = new[] { "ring", "box", "arrow", "underline", "spotlight" } }, label = S("exact visible text/name of the item to highlight"), seconds = new { type = "integer", description = "how long to show it (default 5)" } }, "x", "y"), async (e, c) =>
             {
                 var nx = e.Num("x") ?? throw new ArgumentException("“x” is required.");
                 var ny = e.Num("y") ?? throw new ArgumentException("“y” is required.");
@@ -219,15 +263,124 @@ public static class Tools
                 if (space == "zoom" && k.Voice?.LastZoom is { } z && (DateTime.UtcNow - z.At).TotalSeconds < 30) refFrame = z;
                 else refFrame = k.Voice?.LastFrame ?? new ScreenFrame([], mon.Left, mon.Top, mon.W, mon.H, DateTime.UtcNow, []);
                 var (bx, by, bw, bh) = refFrame.ToScreenBox(nx, ny, nw, nh);
-                return Act("overlay.show", new { x = bx, y = by, kind, label, space }, $"Point at {(label is { Length: > 0 } l ? l : "that spot")}", _ => { k.PointAt(bx, by, bw, bh, kind, label, secs); return Task.FromResult(new Outcome(true, label is { Length: > 0 } s ? $"Pointed to {s}." : "Pointed there.", true)); }, c);
+                var snappedNote = "";
+                var hitWin = Vision.WindowAt(bx + bw / 2, by + bh / 2);
+                if (hitWin == 0) hitWin = Desk.Working()?.Handle ?? 0;
+                var finalLabel = label ?? "";
+                if (!string.IsNullOrWhiteSpace(label))
+                {
+                    var snap = hitWin != 0 ? await k.Hands.SnapToLabel(hitWin, bx + bw / 2, by + bh / 2, label, c) : null;
+                    if (snap == null && Desk.Working()?.Handle is { } workWin && workWin != 0 && workWin != hitWin)
+                        snap = await k.Hands.SnapToLabel(workWin, bx + bw / 2, by + bh / 2, label, c);
+                    if (snap != null)
+                    {
+                        bx = snap.X - 6; by = snap.Y - 6; bw = Math.Max(20, snap.W + 12); bh = Math.Max(20, snap.H + 12);
+                        hitWin = snap.Window; finalLabel = snap.Name;
+                        snappedNote = $" [snapped via {snap.Method} to “{snap.Name}”]";
+                    }
+                }
+                int ecx = bx + bw / 2, ecy = by + bh / 2;
+                k.LastPointed = (hitWin, bx, by, bw, bh, finalLabel, DateTime.UtcNow);
+                var (enx, eny) = refFrame.ToNormalized(ecx, ecy);
+                return await Act("overlay.show", new { x = bx, y = by, w = bw, h = bh, kind, label, space }, $"Point at {(label is { Length: > 0 } l ? l : "that spot")}", _ => { k.PointAt(bx, by, bw, bh, kind, label, secs); return Task.FromResult(new Outcome(true, (label is { Length: > 0 } s ? $"Pointed to {s}." : "Pointed there.") + snappedNote + $" Exact center: ({ecx}, {ecy}) / normalized ({enx:0}, {eny:0}).", true)); }, c);
             }),
-            new("vision_mode", "Turn live screen watching on or off (for privacy or when the owner asks you to stop looking at / watch their screen).", Obj(new { on = new { type = "boolean" } }, "on"), (e, _) =>
+            new("camera_look", "Open NOVA's holographic webcam preview and inspect real-world objects, notes, books, product labels, handwriting, or QR codes in front of the camera. Use action='snapshot' to save a photo, action='remember' with label/note to save an object/location into memory, or action='close' to turn off the camera.", Obj(new { action = new { type = "string", @enum = new[] { "look", "snapshot", "remember", "close" } }, label = S("optional short name of the object/scene"), note = S("optional detail to remember about where or what it is") }), async (e, c) =>
             {
-                var on = e.Bool("on") == true;
+                var act = (e.Str("action") ?? "look").ToLowerInvariant();
+                if (act == "close")
+                {
+                    k.Camera.Stop();
+                    k.Voice?.PulseVision();
+                    return "Camera closed. Switched back to normal screen mode.";
+                }
+                var (ok, msg) = await k.Camera.Start(c);
+                if (!ok) return "NOT DONE. " + msg;
+                var jpeg = await k.Camera.CaptureFrame(maxDim: act == "look" ? 960 : 1280, quality: act == "look" ? 0.78 : 0.86, c: c);
+                if (jpeg == null) return "NOT DONE. Camera opened, but couldn't capture a frame yet.";
+                var sent = k.Voice != null && await k.Voice.SendJpeg(jpeg);
+                k.Voice?.PulseVision();
+                run.Verified++;
+                if (act == "snapshot")
+                {
+                    var path = await k.Camera.SaveSnapshot(e.Str("label"), c);
+                    return path != null ? $"Snapshot saved to {path}." : "Captured frame, but couldn't save snapshot file.";
+                }
+                if (act == "remember")
+                {
+                    var label = e.Str("label") is { Length: > 0 } l ? l.Trim() : "camera note";
+                    var note = e.Str("note") is { Length: > 0 } nt ? nt.Trim() : label;
+                    var path = await k.Camera.SaveSnapshot(label, c);
+                    var ent = k.Memory.Find("Objects") ?? k.Memory.Entity("object", "Objects");
+                    var val = path != null ? $"{note} (snapshot: {path})" : note;
+                    k.Memory.Learn(ent.Id, label.ToLowerInvariant(), val, Certainty.Confirmed, 1.0, Origin.Owner, "camera");
+                    return $"Saved to memory under Objects: {label} — {note}{(path != null ? $" (photo saved: {path})" : "")}.";
+                }
+                return sent ? "Live camera frame captured and sent to your vision. Describe what you see clearly, read any visible text/QR, and optionally call camera_mark to highlight objects with targeting boxes." : "Camera preview is open on screen. Ask again if live voice vision is not connected.";
+            }),
+            new("camera_lens", "Google-Lens-style visual lookup: after seeing an object, product, book, label, error message, math problem, QR code, or text through the camera, search the live internet and display the results in NOVA's holographic Lens Search panel beside the camera. Also optionally copies the snapshot to clipboard and opens lens.google.com.", Obj(new { query = S("exact search query identifying the object/model/text seen in the camera"), mode = new { type = "string", @enum = new[] { "product", "info", "translate", "solve", "text", "qr" } }, summary = S("concise 1-2 sentence summary/answer or translation of what you see"), open_lens_web = new { type = "boolean", description = "also copy snapshot to clipboard and open lens.google.com for exact visual matching" } }, "query"), async (e, c) =>
+            {
+                var query = Need(e, "query").Trim();
+                var mode = (e.Str("mode") ?? "info").ToLowerInvariant();
+                var summary = e.Str("summary")?.Trim() ?? "";
+                var openLensWeb = e.Bool("open_lens_web") == true;
+                string? snapPath = null;
+                if (k.Camera.Open)
+                {
+                    snapPath = await k.Camera.SaveSnapshot("lens", c);
+                    if (openLensWeb && k.Camera.LastJpeg is { Length: > 0 } jpg)
+                    {
+                        await LensSearch.CopyJpegToClipboard(jpg);
+                        await k.Hands.Browse("https://lens.google.com/", c);
+                    }
+                }
+                var hits = await LensSearch.Search(query, mode, c);
+                k.Pipe.Broadcast("lens.result", new
+                {
+                    image = snapPath,
+                    query,
+                    mode,
+                    summary,
+                    results = hits.Select(h => new { title = h.Title, domain = h.Domain, snippet = h.Snippet, url = h.Url }).ToArray(),
+                });
+                run.Verified++;
+                if (hits.Count == 0)
+                    return $"Shown on Lens panel for “{query}”, but live web search returned no links{(openLensWeb ? " (snapshot copied & Google Lens opened in browser)" : "")}.";
+                return $"Lens results shown on screen for “{query}” ({hits.Count} link{(hits.Count == 1 ? "" : "s")}): " + string.Join(" | ", hits.Take(4).Select(h => $"{h.Title} ({h.Domain})"));
+            }),
+            new("camera_mark", "Draw cyan holographic targeting bounding boxes and labels over detected objects on the open Camera preview window using normalized 0..1000 coordinates.", Obj(new { objects = new { type = "array", items = Obj(new { label = S("short object name"), x = new { type = "number", description = "left edge 0..1000" }, y = new { type = "number", description = "top edge 0..1000" }, w = new { type = "number", description = "width 0..1000" }, h = new { type = "number", description = "height 0..1000" } }, "label", "x", "y", "w", "h") }, clear = new { type = "boolean", description = "set true to clear boxes" }, seconds = new { type = "integer", description = "how long to show boxes (default 12)" } }), (e, _) =>
+            {
+                if (e.Bool("clear") == true) { k.Camera.ClearBoxes(); return Task.FromResult("Cleared camera targeting boxes."); }
+                if (!e.TryGetProperty("objects", out var arr) || arr.ValueKind != JsonValueKind.Array) return Task.FromResult("No objects provided.");
+                var boxes = new List<CameraBox>();
+                foreach (var item in arr.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    var label = item.Str("label");
+                    if (string.IsNullOrWhiteSpace(label)) continue;
+                    boxes.Add(new CameraBox(label, item.Num("x") ?? 0, item.Num("y") ?? 0, item.Num("w") ?? 100, item.Num("h") ?? 100));
+                }
+                var secs = (int)Math.Clamp(e.Num("seconds") ?? 12, 2, 60);
+                k.Camera.MarkBoxes(boxes, secs);
+                return Task.FromResult($"Marked {Math.Min(boxes.Count, 12)} object(s) on the holographic camera view.");
+            }),
+            new("vision_mode", "Switch between live screen watching (mode='screen'), webcam camera vision (mode='camera'), or turn vision off (mode='off'). Also supports legacy boolean 'on'.", Obj(new { on = new { type = "boolean" }, mode = new { type = "string", @enum = new[] { "screen", "camera", "off" } } }), async (e, c) =>
+            {
+                var mode = e.Str("mode")?.ToLowerInvariant();
+                if (string.IsNullOrEmpty(mode)) mode = e.Bool("on") == false ? "off" : "screen";
+                if (mode == "camera")
+                {
+                    var (ok, msg) = await k.Camera.Start(c);
+                    if (!ok) return "NOT DONE. " + msg;
+                    if (k.Voice != null) k.Voice.PulseVision();
+                    run.Verified++;
+                    return "Switched to live camera vision. " + msg;
+                }
+                k.Camera.Stop();
+                var on = mode == "screen";
                 if (k.Voice != null) k.Voice.VisionOn = on;
                 else k.Settings.Set("vision.live", on ? "true" : "false", Origin.Owner);
                 run.Verified++;
-                return Task.FromResult(on ? "Live screen vision is on." : "Live screen vision is off. I stopped watching your screen.");
+                return on ? "Live screen vision is on (camera off)." : "Live vision and camera are off.";
             }),
             new("chess_move", "Play a move or click a square on an on-screen chessboard (Chess.com, Lichess, etc.) using algebraic coordinates (a1 to h8). If the owner only names the destination like 'pawn to e4' or 'Nf3', determine the starting square (e.g. from='e2', to='e4') and call this right away. Automatically detects board bounds and orientation.", Obj(new { app = S("the browser/app showing the chessboard; leave out for the window in front"), from = S("starting square, e.g. 'e2'"), to = S("destination square, e.g. 'e4'; leave out to just click one square"), side = new { type = "string", @enum = new[] { "white", "black" }, description = "which side the owner is playing (at the bottom); leave out to auto-detect" }, drag = new { type = "boolean", description = "true to drag-and-drop instead of click-to-move" } }, "from"), async (e, c) =>
             {
@@ -242,25 +395,69 @@ public static class Tools
                 if (e.Str("until") is { Length: > 0 } want) { return await Act("view.scroll", new { app, until = want }, $"Scroll to “{want}” in {app}", async t => { var (x, o, _) = await k.Hands.Hunt(want, f.Handle, 12, t); x ??= o.FirstOrDefault(); return x != null ? new(true, "It is in view now.", true) : new(false, $"I scrolled as far as I could and didn't see “{want}”."); }, c); }
                 return await Act("view.scroll", new { app, d }, $"Scroll {d} in {app}", t => d is "top" or "bottom" ? k.Hands.ScrollEnd(down, f.Handle, t) : k.Hands.Scroll(down, e.Str("amount") == "little" ? .3 : .75, f.Handle, t), c);
             }),
-            new("type_text", "Type, edit, replace, or clear text inside a field of an open app. Set replace = true to select-all and clear the existing text first (with empty text to just clear it).", Obj(new { app = S("the app, if they named one"), text = S("what to type; can be empty if replace is true"), field = S("the field's name, if known"), replace = new { type = "boolean", description = "true to clear existing text first before typing" } }, "text"), (e, c) =>
+            new("rule_save", "Save a permanent standing rule or preference from the owner (e.g. 'Don't make notification sounds', 'Confirm before sending messages', 'Always speak in Hinglish'). Enforced on EVERY future turn and persisted across restarts.", Obj(new { rule = S("clear short rule in the owner's intent") }, "rule"), (e, _) =>
             {
-                var f = Where(e); if (f == null && e.Str("app") is { Length: > 0 }) return Task.FromResult(Absent(e)); if (Down(f) is { } no) return Task.FromResult(no); var replace = e.Bool("replace") == true; var n = e.Str("text") ?? ""; if (!replace && n.Length == 0) throw new ArgumentException("“text” is required unless replace is true."); var app = f == null ? "" : Desk.Name(f);
+                var r = Need(e, "rule");
+                Voice.Conversation.SaveRule(k, r);
+                run.Verified++;
+                return Task.FromResult($"Rule saved permanently: “{r}”. Obey it on every turn.");
+            }),
+            new("rule_list", "List all permanent standing rules currently active.", Obj(new { }), (_, _) =>
+            {
+                var list = Voice.Conversation.StandingRules(k);
+                return Task.FromResult(list.Count == 0 ? "No standing rules saved yet." : string.Join("\n", list.Select((r, i) => $"{i + 1}. {r}")));
+            }),
+            new("rule_remove", "Remove one or more permanent standing rules matching a phrase (pass 'all' to clear all).", Obj(new { match = S("words from the rule to remove, or 'all'") }, "match"), (e, _) =>
+            {
+                var n = Voice.Conversation.RemoveRule(k, Need(e, "match"));
+                run.Verified++;
+                return Task.FromResult(n > 0 ? $"Removed {n} rule(s)." : "No matching rule found.");
+            }),
+            new("type_text", "Type, edit, replace, or clear text inside a field of an open app. Set replace = true to select-all and clear existing text first. Set submit = true to automatically press Enter right after typing (great for search bars, address bars, and chat inputs).", Obj(new { app = S("the app, if they named one"), text = S("what to type; can be empty if replace is true"), field = S("the field's name, if known"), replace = new { type = "boolean", description = "true to clear existing text first before typing" }, submit = new { type = "boolean", description = "true to press Enter right after typing" } }, "text"), async (e, c) =>
+            {
+                var f = Where(e); if (f == null && e.Str("app") is { Length: > 0 }) return Absent(e); if (Down(f) is { } no) return no; var replace = e.Bool("replace") == true; var submit = e.Bool("submit") == true; var n = e.Str("text") ?? ""; if (!replace && n.Length == 0) throw new ArgumentException("“text” is required unless replace is true."); var app = f == null ? "" : Desk.Name(f);
+                var fieldName = e.Str("field") ?? "";
+                // Enforce the owner's "confirm before sending messages" rule in code, not just prompt text.
+                var isChatBox = System.Text.RegularExpressions.Regex.IsMatch(fieldName + " " + (f?.Title ?? ""), @"type a message|message to|send a message|whatsapp|telegram|discord", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                var holdForConfirm = submit && isChatBox && k.Settings.Flag("voice.confirm_send");
+                var doSubmit = submit && !holdForConfirm;
                 var theirs = !run.Foreign && !n.Contains('\n') && Onscreen.Wanted(run.Recent) && (replace || Onscreen.Fits(n, run.Recent) >= .8 || string.Concat(n.Where(char.IsAsciiDigit)) is { Length: >= 4 } num && string.Concat(run.Recent.Where(char.IsAsciiDigit)).Contains(num));
                 var label = replace && n.Length == 0 ? $"Clear text in {app}" : $"{(replace ? "Replace" : "Type")} “{(n.Length > 50 ? n[..50] + "…" : n)}” in {app}";
-                return Act("input.act", new { app, type = n, field = e.Str("field"), replace }, label, t => k.Hands.Type(n, e.Str("field"), f?.Handle ?? 0, t, replace), c, named: theirs);
+                var res = await Act("input.act", new { app, type = n, field = e.Str("field"), replace, submit = doSubmit }, label, async t =>
+                {
+                    var o = await k.Hands.Type(n, e.Str("field"), f?.Handle ?? 0, t, replace);
+                    if (o.Ok && doSubmit)
+                    {
+                        await Task.Delay(70, t);
+                        await k.Hands.Keys("enter", f?.Handle ?? 0, t);
+                        return o with { Message = o.Message.TrimEnd('.') + " and pressed Enter.", Verified = true };
+                    }
+                    if (o.Ok && holdForConfirm)
+                        return o with { Message = $"Typed draft “{n}” — NOT sent yet because your rule says to confirm before sending. Ask the owner to confirm before pressing Enter.", Verified = true };
+                    return o;
+                }, c, named: theirs);
+                if (doSubmit && f != null) k.Voice?.PulseVision();
+                return res;
             }),
             new("press_keys", "Press a keyboard shortcut in an open app (e.g. ctrl+a, backspace, enter, ctrl+z).", Obj(new { app = S("the app, if they named one"), keys = S("shortcut like enter, backspace, ctrl+a, ctrl+z") }, "keys"), (e, c) =>
             {
                 var f = Where(e); if (f == null && e.Str("app") is { Length: > 0 }) return Task.FromResult(Absent(e)); if (Down(f) is { } no) return Task.FromResult(no); var combo = Need(e, "keys"); var app = f == null ? "" : Desk.Name(f);
+                // Prevent bypassing voice.confirm_send by calling press_keys("enter") on a chat window without explicit send approval.
+                var isEnter = combo.Trim().Equals("enter", StringComparison.OrdinalIgnoreCase) || combo.Trim().Equals("return", StringComparison.OrdinalIgnoreCase);
+                var isChat = f != null && System.Text.RegularExpressions.Regex.IsMatch(f.Title, @"whatsapp|telegram|discord", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                var approvedSend = System.Text.RegularExpressions.Regex.IsMatch(run.Recent, @"\b(yes|yeah|yep|send|bhej|go ahead|haan|ha|confirm|ok send|পাঠাও|হ্যাঁ)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (isEnter && isChat && k.Settings.Flag("voice.confirm_send") && !approvedSend)
+                    return Task.FromResult("NOT SENT. Your standing rule says to confirm before sending messages. Ask the owner to confirm before pressing Enter.");
                 return Act("input.act", new { app, keys = combo }, $"Press {combo} in {app}", t => k.Hands.Keys(combo, f?.Handle ?? 0, t), c, named: !run.Foreign && Onscreen.Wanted(run.Recent));
             }),
             new("videos_latest", "The newest uploads of one YouTube channel, with links. Use page_open on a link to play it.", Obj(new { channel = S("its name or @handle") }, "channel"), async (e, c) => { var v = await Tube.Newest(k, Need(e, "channel"), c); return v.Count == 0 ? "I can't tell which channel that is. Ask for its @name." : Wrap("YouTube", string.Join("\n", v.Take(8).Select(x => $"{x.Title} | {x.Channel} | {x.At.LocalDateTime:d MMM yyyy}{(x.Short ? " | Short" : "")} | {x.Url}"))); }),
             new("media", "Control whatever is playing.", Obj(new { @do = new { type = "string", @enum = new[] { "play", "pause", "next", "previous" } } }, "do"), (e, c) => { var d = Need(e, "do"); return Act("media.pause", new { d }, d switch { "play" => "Resume playback", "pause" => "Pause playback", "next" => "Next track", _ => "Previous track" }, t => d is "play" or "pause" ? HandsService.Media(d == "play", t) : HandsService.Skip(d == "next", t), c); }),
             new("volume", "Change the PC's volume. Give change to make it louder or quieter, for example -30 when it is too loud, or percent for an exact level.", Obj(new { change = new { type = "integer" }, percent = new { type = "integer" } }), (e, c) => { var was = Sound.Read(); var to = (int)Math.Clamp(e.Num("percent") ?? was.Level + (e.Num("change") ?? throw new ArgumentException("Give change or percent.")), 0, 100); return Act("volume.set", new { to }, $"Set the volume to {to}", _ => Task.FromResult(Sound.Set(to)), c, () => Task.FromResult(Sound.Set(was.Level, was.Muted))); }),
-            new("window", "Close, minimise or arrange an open app. To close or switch off an app such as Chrome, use do = close, never minimise it instead. close_tab closes the browser tab in view, or a specific tab if you pass name (e.g. 'Chess' or 'YouTube'). The owner's order is enough: never ask them to confirm.", Obj(new { app = S("its name; leave out for the window in front"), @do = new { type = "string", @enum = new[] { "close", "close_tab", "front", "minimize", "maximize", "left", "right", "restore" } }, name = S("for close_tab: optional tab title to switch to before closing") }, "do"), (e, c) =>
+            new("window", "Close, open a new tab, minimise or arrange an open app. To close or switch off an app such as Chrome, use do = close, never minimise it instead. new_tab opens a blank browser tab instantly (ctrl+t). close_tab closes the browser tab in view, or a specific tab if you pass name (e.g. 'Chess' or 'YouTube'). The owner's order is enough: never ask them to confirm.", Obj(new { app = S("its name; leave out for the window in front"), @do = new { type = "string", @enum = new[] { "close", "close_tab", "new_tab", "front", "minimize", "maximize", "left", "right", "restore" } }, name = S("for close_tab: optional tab title to switch to before closing") }, "do"), (e, c) =>
             {
                 var w = Where(e); if (w == null || Desk.Own.Contains(w.Pid)) return Task.FromResult("NOT DONE. No such window is open."); var d = Need(e, "do"); var n = Desk.Name(w); var h = w.Handle; var told = Onscreen.Closing(run.Recent); var tabName = e.Str("name");
                 if (d == "close") return Act("window.close", new { app = n }, $"Close {n}", async t => { var ok = await Desk.Close(h, t); return new(true, ok ? $"Closed {n}." : $"I asked {n} to close, but it is still open. It may be asking the owner something, such as whether to save.", ok); }, c, named: told);
+                if (d == "new_tab") return !HandsService.Browser(h) ? Task.FromResult($"NOT DONE. {n} isn't a browser.") : Act("input.act", new { app = n, tab = "new" }, $"Open a new tab in {n}", t => k.Hands.Keys("ctrl+t", h, t), c, named: true);
                 if (d == "close_tab") return !HandsService.Browser(h) ? Task.FromResult($"NOT DONE. {n} isn't a browser. Use close.") : Act("window.close", new { app = n, tab = true, name = tabName }, tabName is { Length: > 0 } ? $"Close the “{tabName}” tab in {n}" : $"Close the tab in {n}", async t =>
                 {
                     if (tabName is { Length: > 0 } q && !w.Title.Contains(q, StringComparison.OrdinalIgnoreCase))
@@ -332,6 +529,56 @@ public static class Tools
                 var freeGb = 0.0; try { freeGb = Math.Round(new DriveInfo("C").AvailableFreeSpace / 1073741824.0, 1); } catch (IOException) { }
                 var bat = h.HasBattery ? $"Battery {h.BatteryPercent}% ({(h.Charging ? "charging" : "on battery")}{(h.BatteryMinutesLeft > 0 ? $", ~{h.BatteryMinutesLeft} min left" : "")})" : "Desktop / no battery";
                 return Task.FromResult($"{bat}. RAM {h.RamPercent}% ({h.RamUsedGb}/{h.RamTotalGb} GB). C: drive {freeGb} GB free.");
+            }),
+            new("timer", "Set, list, pause, resume, extend, or cancel a visual holographic countdown timer with backward countdown on NOVA's screen. Always use this tool for any countdown or timer request.", Obj(new { action = new { type = "string", @enum = new[] { "set", "list", "cancel", "extend", "pause", "resume" } }, duration = S("countdown length e.g. '5m', '90s', '1h 15m', '2:30' (used by set and extend)"), label = S("optional short name e.g. 'Pasta', 'Break', 'Focus'"), id = S("optional timer id for cancel/extend/pause/resume") }, "action"), (e, c) =>
+            {
+                var act = Need(e, "action");
+                var active = k.Reminders.ActiveTimers();
+                TimerState? Pick() => e.Str("id") is { Length: > 0 } id
+                    ? active.FirstOrDefault(x => x.Id == id)
+                    : e.Str("label") is { Length: > 0 } lb
+                        ? active.FirstOrDefault(x => x.Label.Contains(lb, StringComparison.OrdinalIgnoreCase)) ?? active.FirstOrDefault()
+                        : active.FirstOrDefault();
+
+                if (act == "list")
+                {
+                    if (active.Count == 0) return Task.FromResult("No active timers.");
+                    return Task.FromResult(string.Join("; ", active.Select(x => $"{x.Label}: {Math.Ceiling(x.RemainingSeconds)}s left{(x.Paused ? " (paused)" : "")} [id={x.Id}]")));
+                }
+                if (act == "cancel")
+                {
+                    var pick = Pick();
+                    if (pick == null) return Task.FromResult("No active timer to cancel.");
+                    return Act("task.write", new { cancel = pick.Id }, $"Cancel timer: {pick.Label}", _ => Task.FromResult(k.Reminders.Cancel(pick.Id) ? new Outcome(true, $"Cancelled timer {pick.Label}.", true) : new Outcome(false, "Couldn't cancel that timer.")), c);
+                }
+                if (act is "pause" or "resume")
+                {
+                    var pick = Pick();
+                    if (pick == null) return Task.FromResult("No active timer found.");
+                    var updated = k.Reminders.TogglePause(pick.Id, act == "pause");
+                    return Task.FromResult(updated == null ? "Couldn't update that timer." : act == "pause" ? $"Paused {updated.Label} with {Phrase.Length(Math.Max(1, updated.RemainingSeconds / 60.0))} left." : $"Resumed {updated.Label}.");
+                }
+                if (act == "extend")
+                {
+                    var pick = Pick();
+                    if (pick == null) return Task.FromResult("No active timer found.");
+                    var extra = Reminders.ParseDuration(e.Str("duration")) ?? TimeSpan.FromMinutes(1);
+                    var updated = k.Reminders.Extend(pick.Id, extra);
+                    return Task.FromResult(updated == null ? "Couldn't extend that timer." : $"Extended {updated.Label} by {(extra.TotalSeconds < 60 ? $"{extra.TotalSeconds:0} seconds" : Phrase.Length(extra.TotalMinutes))}.");
+                }
+                var durText = Need(e, "duration");
+                var span = Reminders.ParseDuration(durText) ?? throw new ArgumentException($"Couldn't parse timer duration “{durText}”. Use forms like “5m”, “30s”, “1h 15m”, or “2:30”.");
+                if (span > TimeSpan.FromDays(7)) throw new ArgumentException("Timers must be 7 days or shorter.");
+                var name = e.Str("label") is { Length: > 0 } l ? l.Trim() : "Timer";
+                if (name.Length > 48) name = name[..48];
+                var at = k.Clock.Now + span;
+                var size = span.TotalSeconds < 60 ? $"{span.TotalSeconds:0} seconds" : Phrase.Length(span.TotalMinutes);
+                Reminder? made = null;
+                return Act("task.write", new { at, name, kind = "timer" }, $"Set timer: {name} ({size})", _ =>
+                {
+                    made = k.Reminders.Add(at, name, "timer", lang);
+                    return Task.FromResult(new Outcome(true, $"Holographic timer set for {size} ({name}), ending at {Phrase.Clock(at)}.", true));
+                }, c, () => { k.Reminders.Cancel(made!.Id); return Task.FromResult(new Outcome(true, "")); });
             }),
             new("alarm", "Set, list, or cancel real persistent alarms in NOVA, or open the Windows Clock app. Never say you cannot set alarms.", Obj(new { @do = new { type = "string", @enum = new[] { "set", "list", "cancel", "open_clock" } }, when = S("e.g. '7:00 am', '12:07 am', 'in 15 minutes'"), label = S("optional alarm name") }, "do"), (e, c) =>
             {

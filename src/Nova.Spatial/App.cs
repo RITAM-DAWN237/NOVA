@@ -82,7 +82,8 @@ public sealed partial class App : IDisposable
         try
         {
             var r = await _core.Call("hello", new { role = "shell", pid = Environment.ProcessId, first = false, windows = new[] { (long)_canvas.Handle } }); var set = await _core.Call("settings");
-            Draw(() => { if (r.Bool("mute") == true) _s.Muted = true; _wakeOn = Flag(set, "voice.wake"); _e.Original = true; if (r.Bool("deepfocus") == true && !_held) { _held = true; _heldAt = _now - 60; _eye.Deepen(null); Home(); } _told = -2; TellPanels(); _ = Links(); Log.Info($"core connected, wake word {(_wakeOn ? "on" : "off")}"); });
+            JsonElement timers = default; try { timers = await _core.Call("timers"); } catch (Exception e) { Log.Error("timers sync", e); }
+            Draw(() => { if (r.Bool("mute") == true) _s.Muted = true; _wakeOn = Flag(set, "voice.wake"); _e.Original = true; if (r.Bool("deepfocus") == true && !_held) { _held = true; _heldAt = _now - 60; _eye.Deepen(null); Home(); } if (timers.ValueKind == JsonValueKind.Array) foreach (var tm in timers.EnumerateArray()) UpsertTimer(tm); _told = -2; TellPanels(); _ = Links(); Log.Info($"core connected, wake word {(_wakeOn ? "on" : "off")}"); });
         }
         catch (Exception e) { Log.Error("hello", e); }
     }
@@ -165,8 +166,8 @@ public sealed partial class App : IDisposable
         else if (_eye.Level > 0) { _eye.Level = 0; Array.Clear(_e.Levels); }
         for (int i = _panels.Count - 1; i >= 0; i--)
         {
-            var p = _panels[i]; m |= p.Step(dt); if (_now > p.Until && !p.Hover && !p.Held && !p.Kept && p.Leaving < 0) { p.Dismiss(); m = true; }
-            if (p.Gone) { _panels.RemoveAt(i); Untouch(p.Id); Rects(); Home(); m = true; }
+            var p = _panels[i]; m |= p.Step(dt); if (p is CameraPanel cp && cp.Boxes.Length > 0 && _now > cp.BoxesUntil) { cp.Boxes = []; m = true; } if (_now > p.Until && !p.Hover && !p.Held && !p.Kept && p.Leaving < 0) { p.Dismiss(); m = true; }
+            if (p.Gone) { if (p is CameraPanel cam) { cam.ReleaseShared(); _t.DropLivePicture("camera"); } _panels.RemoveAt(i); Untouch(p.Id); Rects(); Home(); m = true; }
         }
         _bar.Step(dt); m |= !_bar.Still; StepHud(dt); m |= !_pit.In.Still; if (!_unseen && _gaze == null && (_eye.Hud || _eye.State != State.Ambient || _eye.Deep && !_eye.Parked) && Native.GetCursorPos(out var cur)) _eye.Look((cur.X - _eye.X.V) / 620f, (cur.Y - _eye.Y.V) / 420f);
         _cap.Step(dt); _micDot.To = _mic ? 1 : 0; _micDot.Step(dt); _capAge += dt; m |= !_cap.Still || !_micDot.Still || _cap.To > 0 && _capAge < 1.2f;
@@ -226,7 +227,7 @@ public sealed partial class App : IDisposable
         float l = 54, rr = _w - p.W - 54, b = Bottom - 24 - p.H, mid = (_w - p.W) / 2;
         Vector2[] w = p switch
         {
-            Today => [new(l, 84), new(rr, 84)], GuidePanel gp => [new(mid, Math.Max(54, (Bottom - gp.Most) / 2 + 10))], Knowledge => [new(rr, 92), new(l, 92)], Answer or Approval => [new(rr, 110), new(l, 110), new(mid, 90)], Steps => [new(l, b), new(rr, b), new(l, 96)],
+            Today or LensPanel => [new(l, 84), new(rr, 84)], GuidePanel gp => [new(mid, Math.Max(54, (Bottom - gp.Most) / 2 + 10))], Knowledge or CameraPanel => [new(rr, 92), new(l, 92)], TimerPanel => [new(rr, 96), new(l, 96), new(mid, 90)], Answer or Approval => [new(rr, 110), new(l, 110), new(mid, 90)], Steps => [new(l, b), new(rr, b), new(l, 96)],
             Instrument => [new(mid, 56), new(rr, 64), new(l, 64)], Research => [new(mid, 84), new(l, b), new(rr, b)], _ => [new(l, b), new(rr, b), new(l, 90)],
         };
         bool Free(Vector2 a) => a.Y >= 8 && _panels.All(o => o == p || o.Leaving >= 0 || a.X + p.W + 10 < o.X.To || o.X.To + o.W + 10 < a.X || a.Y + p.H + 6 < o.Y.To || o.Y.To + o.H + 6 < a.Y);
