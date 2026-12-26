@@ -112,8 +112,175 @@ public sealed partial class App
                     _s.Play("tick");
                 }
                 break;
+            case "upload.pick_file":
+                Pickers.PickAsync(false, paths => Draw(() => DroppedFiles(paths)));
+                break;
+            case "upload.pick_folder":
+                Pickers.PickAsync(true, paths => Draw(() => DroppedFiles(paths, "folder")));
+                break;
+            case "upload.clear":
+                if (Of("upload") is UploadPanel upc) { upc.Items = []; upc.FileCount = upc.FolderCount = upc.MoreCount = 0; upc.TotalBytes = 0; upc.Status = "Cleared — drop a file or folder"; }
+                if (_online) _ = Send("upload.clear");
+                break;
+            case "call.confirm":
+                if (Of("call") is CallPanel cpl_) { cpl_.State = "dialing"; cpl_.Status = "Dialing via Bluetooth / Phone Link…"; }
+                if (_online) _ = Send("call.confirm");
+                break;
+            case "call.open_app":
+                if (_online) _ = Send("call.open_app");
+                break;
+            case "call.cancel":
+                if (Of("call") is CallPanel cpc_) { cpc_.Dismiss(); Rects(); _s.Play("dismiss"); }
+                if (_online) _ = Send("call.cancel");
+                break;
+            case "call.whatsapp":
+                if (Of("call") is CallPanel cpw && _online) _ = Send("call.whatsapp", new { number = cpw.Number });
+                break;
+            case "deck.media.prev": if (_online) _ = Send("deck.media", new { op = "prev" }); break;
+            case "deck.media.next": if (_online) _ = Send("deck.media", new { op = "next" }); break;
+            case "deck.media.toggle":
+                if (Of("deck") is DeckPanel dpt) dpt.Playing = !dpt.Playing;
+                if (_online) _ = Send("deck.media", new { op = "toggle" });
+                break;
+            case "deck.vol.up":
+                if (Of("deck") is DeckPanel dvu) { dvu.Volume = Math.Min(100, dvu.Volume + 8); dvu.Muted = false; }
+                if (_online) _ = Send("deck.vol", new { op = "up" });
+                break;
+            case "deck.vol.down":
+                if (Of("deck") is DeckPanel dvd) { dvd.Volume = Math.Max(0, dvd.Volume - 8); dvd.Muted = false; }
+                if (_online) _ = Send("deck.vol", new { op = "down" });
+                break;
+            case "deck.vol.mute":
+                if (Of("deck") is DeckPanel dvm) dvm.Muted = !dvm.Muted;
+                if (_online) _ = Send("deck.vol", new { op = "mute" });
+                break;
+            case "deck.bright.up":
+                if (Of("deck") is DeckPanel dbu && dbu.Brightness >= 0) dbu.Brightness = Math.Min(100, dbu.Brightness + 10);
+                if (_online) _ = Send("deck.bright", new { delta = 10 });
+                break;
+            case "deck.bright.down":
+                if (Of("deck") is DeckPanel dbd && dbd.Brightness >= 0) dbd.Brightness = Math.Max(5, dbd.Brightness - 10);
+                if (_online) _ = Send("deck.bright", new { delta = -10 });
+                break;
+            case "deck.dark.toggle":
+                if (Of("deck") is DeckPanel ddk) ddk.DarkMode = !ddk.DarkMode;
+                if (_online) _ = Send("deck.dark");
+                break;
+            case "deck.humour.up":
+                if (Of("deck") is DeckPanel dhu) dhu.Humour = Math.Min(100, dhu.Humour + 10);
+                if (_online) _ = Send("deck.humour", new { delta = 10 });
+                break;
+            case "deck.humour.down":
+                if (Of("deck") is DeckPanel dhd) dhd.Humour = Math.Max(0, dhd.Humour - 10);
+                if (_online) _ = Send("deck.humour", new { delta = -10 });
+                break;
+            case "deck.cyber":
+                if (Of("deck") is DeckPanel dcy) dcy.Cyber = !dcy.Cyber;
+                _eye.Cyber = !_eye.Cyber;
+                if (_online) _ = Send("cyber", new { on = _eye.Cyber });
+                break;
+            case "deck.normal":
+                if (Of("deck") is DeckPanel dnm) dnm.Cyber = false;
+                _eye.Cyber = false;
+                _eye.Chess = false;
+                if (_held) { _held = false; _eye.Relax(); }
+                if (_online) { _ = Send("cyber", new { on = false }); _ = Send("chess", new { on = false }); _ = Send("deepfocus", new { on = false }); }
+                break;
+            case "study.pomo.25": if (_online) _ = Send("study.pomo", new { minutes = 25, phase = "focus" }); break;
+            case "study.pomo.50": if (_online) _ = Send("study.pomo", new { minutes = 50, phase = "focus" }); break;
+            case "study.pomo.break": if (_online) _ = Send("study.pomo", new { minutes = 5, phase = "break" }); break;
+            case "study.flashcards": if (_online) _ = Send("study.flashcards"); else Demo("flashcards"); break;
+            case "study.upload": if (_online) _ = Send("upload.open", new { mode = "file" }); else Demo("upload"); break;
+            case "study.note":
+                if (_online) _ = Send("study.note.pin", new { title = "Quick Study Note", body = "Say: “Pin a note with …” to keep formulas or key points right here." });
+                else Demo("note");
+                break;
+            case "study.guard":
+                if (Of("study") is StudyPanel sg) sg.GuardOn = !sg.GuardOn;
+                if (_online) _ = Send("study.guard");
+                break;
+            case "study.exit":
+                if (Of("study") is StudyPanel se) { se.Dismiss(); Rects(); }
+                if (_online) _ = Send("study.exit");
+                break;
+            case "fc.flip":
+                if (Of("flashcards") is FlashcardPanel fcf) fcf.Flipped = !fcf.Flipped;
+                if (_online) _ = Send("study.fc.flip");
+                break;
+            case "fc.prev": if (_online) _ = Send("study.fc.step", new { delta = -1 }); break;
+            case "fc.next": if (_online) _ = Send("study.fc.step", new { delta = 1 }); break;
+            case "fc.got": if (_online) _ = Send("study.fc.grade", new { got = true }); break;
+            case "fc.again": if (_online) _ = Send("study.fc.grade", new { got = false }); break;
+            case "note.copy":
+                if (Of("note") is NotePanel nc && _online) { _ = Send("study.note.copy", new { body = nc.Body }); _s.Play("tick"); }
+                break;
+            case "note.close":
+                if (Of("note") is NotePanel ncl) { ncl.Dismiss(); Rects(); _s.Play("dismiss"); }
+                if (_online) _ = Send("study.note.close");
+                break;
+            case "quiz.reveal": if (_online) _ = Send("quiz.reveal"); break;
+            case "quiz.next": if (_online) _ = Send("quiz.next"); break;
+            case "quiz.retry": if (_online) _ = Send("quiz.retry"); break;
+            case "quiz.toggle": if (_online) _ = Send("quiz.toggle"); break;
+            case "quiz.got": if (_online) _ = Send("quiz.answer", new { choice = "recalled", correct = true }); break;
+            case "quiz.missed": if (_online) _ = Send("quiz.answer", new { choice = "missed", correct = false }); break;
+            case "quiz.close":
+                if (Of("quiz") is QuizPanel qcl) { qcl.Dismiss(); Rects(); _s.Play("dismiss"); }
+                if (_online) _ = Send("quiz.close");
+                break;
+            case "cyber.copy":
+                if (Of("cyber") is CyberPanel cyc && _online) { _ = Send("cyber.copy", new { text = cyc.Output }); _s.Play("tick"); }
+                break;
+            case "cyber.upload":
+                if (_online) _ = Send("upload.open", new { mode = "file" }); else Demo("upload");
+                break;
+            case "cyber.exit":
+                if (Of("cyber") is CyberPanel cye) { cye.Dismiss(); Rects(); _s.Play("dismiss"); }
+                if (_online) _ = Send("cyber.exit");
+                break;
+            case "chess.mode.play": if (_online) _ = Send("chess.submode", new { mode = "play" }); break;
+            case "chess.mode.coach": if (_online) _ = Send("chess.submode", new { mode = "coach" }); break;
+            case "chess.mode.review": if (_online) _ = Send("chess.submode", new { mode = "review" }); break;
+            case "chess.lock":
+                if (Of("chess") is ChessPanel chlk) chlk.Note = "Scanning screen for 8×8 chessboard…";
+                if (_online) _ = Send("chess.lock");
+                break;
+            case "chess.flip": if (_online) _ = Send("chess.flip"); break;
+            case "chess.undo": if (_online) _ = Send("chess.undo"); break;
+            case "chess.reset": if (_online) _ = Send("chess.reset"); break;
+            case "chess.copy_pgn": if (_online) { _ = Send("chess.copy_pgn"); _s.Play("tick"); } break;
+            case "chess.analyze":
+                if (Of("chess") is ChessPanel chan) chan.Note = "Running local Stockfish analysis…";
+                if (_online) _ = Send("chess.analyze");
+                break;
+            case "chess.upload":
+                if (_online) _ = Send("upload.open", new { mode = "file" }); else Demo("upload");
+                break;
+            case "chess.exit":
+                if (Of("chess") is ChessPanel chex) { chex.Dismiss(); Rects(); _s.Play("dismiss"); }
+                if (_online) _ = Send("chess.exit");
+                break;
+            case "deck.open.wifi": if (_online) _ = Send("deck.open", new { page = "wifi" }); break;
+            case "deck.open.bluetooth": if (_online) _ = Send("deck.open", new { page = "bluetooth" }); break;
+            case "deck.open.sound": if (_online) _ = Send("deck.open", new { page = "sound" }); break;
             default:
-                if (from == "lens" && id.StartsWith("lens.open.") && int.TryParse(id[10..], out var li) && Of("lens") is LensPanel ol && li >= 0 && li < ol.Results.Length) { if (_online) _ = Send("lens.open", new { url = ol.Results[li].Url }); }
+                if (from == "cyber" && id.StartsWith("cyber.run."))
+                {
+                    var op = id[10..];
+                    if (Of("cyber") is CyberPanel cyr) cyr.Output = $"Running {op} check…";
+                    if (_online) _ = Send("cyber.run", new { op });
+                }
+                else if (from == "quiz" && id.StartsWith("quiz.opt.") && int.TryParse(id[9..], out var qi) && Of("quiz") is QuizPanel qp && qi >= 0 && qi < qp.Options.Length)
+                {
+                    if (_online) _ = Send("quiz.answer", new { choice = ((char)('A' + qi)).ToString() });
+                }
+                else if (from == "upload" && id.StartsWith("upload.ask.") && Of("upload") is UploadPanel upa)
+                {
+                    var act = id[11..];
+                    if (upa.Items.Length == 0) upa.Status = "Drop or browse a file/folder first.";
+                    else { upa.Status = $"Asking NOVA to {act}…"; if (_online) _ = Send("upload.ask", new { action = act }); }
+                }
+                else if (from == "lens" && id.StartsWith("lens.open.") && int.TryParse(id[10..], out var li) && Of("lens") is LensPanel ol && li >= 0 && li < ol.Results.Length) { if (_online) _ = Send("lens.open", new { url = ol.Results[li].Url }); }
                 else if (from == "guide" && Of("guide") is GuidePanel gp && (id.StartsWith("tab.") || id.StartsWith("card."))) { var n = int.Parse(id[(id.IndexOf('.') + 1)..]); var (ta, ca) = id[0] == 't' ? (n, 0) : (gp.Tab, n); gp.Go(ta, id[0] == 't' ? -1 : ca); Touch(gp); Rects(); _s.Play("tick", .6f); if (_online) _ = Send("guide", new { tab = ta, card = ca }); }
                 else if (id.StartsWith("type.") && id.Length == 6) { _t.Type = (Type)Math.Clamp(id[5] - '0', 0, 2); foreach (var x in _panels.ToArray()) { x.Build(); Touch(x); } Rects(); }
                 else if (id.StartsWith("sound.")) _s.Play(id[6..]);
@@ -177,6 +344,51 @@ public sealed partial class App
                         new("MX Master 3S Review & Price Comparison", "rtings.com", "Top-rated productivity mouse with 70-day battery life.", "https://www.rtings.com"),
                     ],
                 }); break;
+            }
+            case "upload":
+            {
+                var up = new UploadPanel(_e, _t) { Demo = true, Mode = "file", Status = "Preview mode — drop any file or folder" };
+                Open(up); break;
+            }
+            case "call":
+            {
+                Open(new CallPanel(_e, _t) { Demo = true, Contact = "Mom", Number = "+91 98765 43210", State = "ready", Status = "Preview — click Call or WhatsApp" });
+                break;
+            }
+            case "deck":
+            {
+                Open(new DeckPanel(_e, _t) { Demo = true, Track = "Interstellar – Cornfield Chase", Artist = "Hans Zimmer", AppName = "Spotify", Playing = true, HasMedia = true, Volume = 68, Brightness = 80, DarkMode = true, HasBattery = true, Battery = 84, Charging = true, Humour = 75 });
+                break;
+            }
+            case "study":
+            {
+                Open(new StudyPanel(_e, _t) { Demo = true, Subject = "Maths III", Goal = "Laplace Transforms & practice", TodayMinutes = 45, SessionsDone = 2, StreakDays = 5, GuardOn = true, CardCount = 8, NextExam = "Maths III in 12d", QuizScore = "4/5" });
+                break;
+            }
+            case "flashcards":
+            {
+                Open(new FlashcardPanel(_e, _t) { Demo = true, Topic = "DSA", Count = 5, Index = 0, Front = "What is the time complexity of binary search on a sorted array?", Back = "O(log n) time and O(1) iterative space.", Hits = 3, Misses = 1 });
+                break;
+            }
+            case "note":
+            {
+                Open(new NotePanel(_e, _t) { Demo = true, Title = "Laplace Identities", Body = "L{1} = 1/s\nL{t^n} = n! / s^(n+1)\nL{e^(at)} = 1 / (s - a)\nL{sin(wt)} = w / (s^2 + w^2)" });
+                break;
+            }
+            case "quiz":
+            {
+                Open(new QuizPanel(_e, _t) { Demo = true, Topic = "DSA", Count = 4, Index = 1, WithOptions = true, HasOptions = true, Prompt = "Which data structure uses FIFO ordering?", Options = ["Stack", "Queue", "Binary Heap", "Graph"], Answer = "Queue", Explanation = "First In, First Out.", RunCorrect = 1, RunTotal = 1 });
+                break;
+            }
+            case "cyber":
+            {
+                Open(new CyberPanel(_e, _t) { Demo = true, PublicIp = "203.0.113.42", Geo = "Kolkata, West Bengal, India", LocalIp = "192.168.1.14", OpenPorts = 9, RiskPorts = 0, LanCount = 4, Output = "Hardening Audit\nFirewall: 3/3 profiles enabled\nDefender RTP: Active\nOpen TCP ports: 9 | Risk-watch: none" });
+                break;
+            }
+            case "chess":
+            {
+                Open(new ChessPanel(_e, _t) { Demo = true, SubMode = "coach", WhiteAtBottom = true, BoardLocked = true, BoardSize = 512, MoveCount = 5, Opening = "Italian Game", MovesText = "1. e2e4 e7e5  2. g1f3 b8c6  3. f1c4", EvalText = "+0.38", EvalScore = 0.38f, BestMove = "f8c5", Depth = 14, EngineReady = true, Note = "Demo preview — White & Platinum Chess Mode." });
+                break;
             }
             case "research":
                 _s.Play("research", .8f); Open(new Research(_e, _t) { Demo = true, Question = "Does the new phone slow down?", Finding = "It slows by about a fifth after ten minutes of 4K recording. Short clips are unaffected.", From = [("Lab test", "Frame rate drops after 10 minutes at 25 °C", true), ("Owner forum", "Says it never slows; no test given", false), ("Maker's notes", "Thermal limit applies above 4K 60", true)] }); break;
@@ -290,6 +502,27 @@ public sealed partial class App
             case "hide": _hidden = d.Bool("on") == true; if (_hidden) { if (_typing) Ui(() => CloseLine(true)); CloseAll(); _s.Stop(); } break;
             case "eye": _e.Original = true; break;
             case "deepfocus": DeepFocusMode(d.Bool("on") == true, d.Str("clip"), (float)(d.Num("gain") ?? .9)); break;
+            case "cyber":
+            {
+                var cyberOn = d.Bool("on") == true;
+                if (cyberOn && _held) { _held = false; _eye.Relax(); }
+                _eye.Cyber = cyberOn;
+                if (cyberOn) _eye.Chess = false;
+                if (Of("deck") is DeckPanel cyDeck) cyDeck.Cyber = cyberOn;
+                _s.Play(cyberOn ? "activate" : "relax");
+                Home();
+                break;
+            }
+            case "chess":
+            {
+                var chessOn = d.Bool("on") == true;
+                if (chessOn && _held) { _held = false; _eye.Relax(); }
+                _eye.Chess = chessOn;
+                if (chessOn) { _eye.Cyber = false; if (Of("deck") is DeckPanel chDeck) chDeck.Cyber = false; }
+                _s.Play(chessOn ? "activate" : "relax");
+                Home();
+                break;
+            }
             case "pointer.scroll": _leaveAt = 0; _wheel = d.Bool("down") == true ? 1 : -1; _wheelAge = 0; break;
             case "pointer.move": if (_hud) Hud(false); _leaveAt = 0; _cursorFrom = _cursor ?? new(_eye.X.V, _eye.Y.V); _cursorTo = new((float)d.Num("x")!, (float)d.Num("y")!); _cursorT = 0; break;
             case "pointer.press": _press = 0; break;
@@ -356,6 +589,201 @@ public sealed partial class App
                 _s.Play("reveal");
                 break;
             }
+            case "upload.show":
+            {
+                var mode = d.Str("mode") == "folder" ? "folder" : "file";
+                var up = Of("upload") as UploadPanel ?? (UploadPanel)Open(new UploadPanel(_e, _t) { Mode = mode });
+                up.Mode = mode;
+                if (up.Items.Length == 0) up.Status = mode == "folder" ? "Drop a folder or click Browse Folder" : "Drop file(s) or click Browse File";
+                _s.Play("reveal");
+                break;
+            }
+            case "upload.state":
+                ApplyUploadState(d);
+                break;
+            case "upload.hide":
+                if (Of("upload") is { Leaving: < 0 } hu) { hu.Dismiss(); Rects(); _s.Play("dismiss"); }
+                break;
+            case "call.show":
+            case "call.state":
+            {
+                var cp = Of("call") as CallPanel ?? (CallPanel)Open(new CallPanel(_e, _t));
+                cp.Contact = d.Str("contact") ?? "Phone Call";
+                cp.Number = d.Str("number") ?? "";
+                cp.State = d.Str("state") ?? "ready";
+                cp.Status = d.Str("status") ?? "Confirm to dial via Bluetooth / Phone Link";
+                cp.Until = cp.State == "dialing" ? _now + 18 : double.MaxValue;
+                if (n == "call.show") _s.Play("reveal");
+                break;
+            }
+            case "call.hide":
+                if (Of("call") is { Leaving: < 0 } hc) { hc.Dismiss(); Rects(); _s.Play("dismiss"); }
+                break;
+            case "deck.show":
+            case "deck.state":
+            {
+                var dp = Of("deck") as DeckPanel ?? (n == "deck.show" ? (DeckPanel)Open(new DeckPanel(_e, _t)) : null);
+                if (dp != null)
+                {
+                    dp.Track = d.Str("track") ?? "Nothing playing";
+                    dp.Artist = d.Str("artist") ?? "";
+                    dp.AppName = d.Str("app") ?? "";
+                    dp.Playing = d.Bool("playing") == true;
+                    dp.HasMedia = d.Bool("hasMedia") == true;
+                    dp.Volume = (int)(d.Num("volume") ?? dp.Volume);
+                    dp.Muted = d.Bool("muted") == true;
+                    dp.Brightness = (int)(d.Num("brightness") ?? -1);
+                    dp.DarkMode = d.Bool("darkMode") != false;
+                    dp.Battery = (int)(d.Num("battery") ?? -1);
+                    dp.Charging = d.Bool("charging") == true;
+                    dp.HasBattery = d.Bool("hasBattery") == true;
+                    dp.Humour = (int)(d.Num("humour") ?? dp.Humour);
+                    dp.Cyber = d.Bool("cyber") ?? dp.Cyber;
+                    if (n == "deck.show") _s.Play("reveal");
+                }
+                break;
+            }
+            case "deck.humour":
+                if (Of("deck") is DeckPanel dhp) dhp.Humour = (int)(d.Num("level") ?? dhp.Humour);
+                break;
+            case "deck.hide":
+                if (Of("deck") is { Leaving: < 0 } hd) { hd.Dismiss(); Rects(); _s.Play("dismiss"); }
+                break;
+            case "study.show":
+            case "study.state":
+            {
+                var sp = Of("study") as StudyPanel ?? (n == "study.show" ? new StudyPanel(_e, _t) : null);
+                if (sp != null)
+                {
+                    sp.Subject = d.Str("subject") ?? "General Study";
+                    sp.Goal = d.Str("goal") ?? "Focused session";
+                    sp.TodayMinutes = (int)(d.Num("todayMinutes") ?? 0);
+                    sp.SessionsDone = (int)(d.Num("sessionsDone") ?? 0);
+                    sp.StreakDays = (int)(d.Num("streakDays") ?? 0);
+                    sp.GuardOn = d.Bool("guardOn") != false;
+                    sp.Phase = d.Str("phase") ?? "idle";
+                    sp.CardCount = (int)(d.Num("cardCount") ?? 0);
+                    sp.NextExam = d.Str("nextExam") ?? "";
+                    sp.QuizScore = d.Str("quizScore") ?? "";
+                    if (Of("study") != sp) { Open(sp); _s.Play("reveal"); }
+                }
+                break;
+            }
+            case "study.hide":
+                if (Of("study") is { Leaving: < 0 } hst) { hst.Dismiss(); Rects(); _s.Play("dismiss"); }
+                break;
+            case "flashcards.show":
+            case "flashcards.state":
+            {
+                var fp = Of("flashcards") as FlashcardPanel ?? (n == "flashcards.show" ? new FlashcardPanel(_e, _t) : null);
+                if (fp != null)
+                {
+                    fp.Count = (int)(d.Num("count") ?? 0);
+                    fp.Index = (int)(d.Num("index") ?? 0);
+                    fp.Flipped = d.Bool("flipped") == true;
+                    fp.Topic = d.Str("topic") ?? "Study";
+                    fp.Front = d.Str("front") ?? "";
+                    fp.Back = d.Str("back") ?? "";
+                    fp.Hits = (int)(d.Num("hits") ?? 0);
+                    fp.Misses = (int)(d.Num("misses") ?? 0);
+                    if (Of("flashcards") != fp) { Open(fp); _s.Play("reveal"); }
+                }
+                break;
+            }
+            case "flashcards.hide":
+                if (Of("flashcards") is { Leaving: < 0 } hfc) { hfc.Dismiss(); Rects(); _s.Play("dismiss"); }
+                break;
+            case "note.show":
+            {
+                var np = Of("note") as NotePanel ?? new NotePanel(_e, _t);
+                np.Title = d.Str("title") ?? "Study Note";
+                np.Body = d.Str("body") ?? "";
+                if (Of("note") != np) Open(np); else np.Build();
+                _s.Play("reveal");
+                break;
+            }
+            case "note.hide":
+                if (Of("note") is { Leaving: < 0 } hn) { hn.Dismiss(); Rects(); _s.Play("dismiss"); }
+                break;
+            case "quiz.show":
+            case "quiz.state":
+            {
+                var qp = Of("quiz") as QuizPanel ?? (n == "quiz.show" ? new QuizPanel(_e, _t) : null);
+                if (qp != null)
+                {
+                    var wasFin = qp.Finished;
+                    var wasOpts = qp.WithOptions;
+                    qp.Topic = d.Str("topic") ?? "Quiz";
+                    qp.Count = (int)(d.Num("count") ?? 0);
+                    qp.Index = (int)(d.Num("index") ?? 0);
+                    qp.WithOptions = d.Bool("withOptions") != false;
+                    qp.HasOptions = d.Bool("hasOptions") == true;
+                    qp.Revealed = d.Bool("revealed") == true;
+                    qp.Finished = d.Bool("finished") == true;
+                    qp.RunCorrect = (int)(d.Num("runCorrect") ?? 0);
+                    qp.RunTotal = (int)(d.Num("runTotal") ?? 0);
+                    qp.Prompt = d.Str("prompt") ?? "";
+                    qp.Answer = d.Str("answer") ?? "";
+                    qp.Explanation = d.Str("explanation") ?? "";
+                    qp.UserAnswer = d.Str("userAnswer") ?? "";
+                    qp.Correct = d.TryGetProperty("correct", out var cv) && cv.ValueKind is JsonValueKind.True or JsonValueKind.False ? cv.GetBoolean() : null;
+                    qp.Options = d.TryGetProperty("options", out var oa) && oa.ValueKind == JsonValueKind.Array ? [.. oa.EnumerateArray().Select(x => x.GetString() ?? "")] : [];
+                    qp.WeakTopics = d.TryGetProperty("weakTopics", out var wa) && wa.ValueKind == JsonValueKind.Array ? [.. wa.EnumerateArray().Select(x => x.GetString() ?? "")] : [];
+                    qp.Marks = d.TryGetProperty("marks", out var ma) && ma.ValueKind == JsonValueKind.Array ? [.. ma.EnumerateArray().Select(x => x.ValueKind is JsonValueKind.True ? true : x.ValueKind is JsonValueKind.False ? false : (bool?)null)] : [];
+                    if (Of("quiz") != qp) { Open(qp); _s.Play("reveal"); }
+                    else if (wasFin != qp.Finished || wasOpts != qp.WithOptions) { qp.Build(); Touch(qp); Rects(); }
+                }
+                break;
+            }
+            case "quiz.hide":
+                if (Of("quiz") is { Leaving: < 0 } hq) { hq.Dismiss(); Rects(); _s.Play("dismiss"); }
+                break;
+            case "cyber.show":
+            case "cyber.state":
+            {
+                var cyp = Of("cyber") as CyberPanel ?? (n == "cyber.show" ? new CyberPanel(_e, _t) : null);
+                if (cyp != null)
+                {
+                    cyp.PublicIp = d.Str("publicIp") ?? cyp.PublicIp;
+                    cyp.Geo = d.Str("geo") ?? cyp.Geo;
+                    cyp.LocalIp = d.Str("localIp") ?? cyp.LocalIp;
+                    cyp.OpenPorts = (int)(d.Num("openPorts") ?? cyp.OpenPorts);
+                    cyp.RiskPorts = (int)(d.Num("riskPorts") ?? cyp.RiskPorts);
+                    cyp.LanCount = (int)(d.Num("lanCount") ?? cyp.LanCount);
+                    cyp.Output = d.Str("output") ?? cyp.Output;
+                    if (Of("cyber") != cyp) { Open(cyp); _s.Play("reveal"); }
+                }
+                break;
+            }
+            case "cyber.hide":
+                if (Of("cyber") is { Leaving: < 0 } hcy) { hcy.Dismiss(); Rects(); _s.Play("dismiss"); }
+                break;
+            case "chess.show":
+            case "chess.state":
+            {
+                var chp = Of("chess") as ChessPanel ?? (n == "chess.show" ? new ChessPanel(_e, _t) : null);
+                if (chp != null)
+                {
+                    chp.SubMode = d.Str("subMode") ?? chp.SubMode;
+                    chp.WhiteAtBottom = d.Bool("whiteAtBottom") ?? chp.WhiteAtBottom;
+                    chp.BoardLocked = d.Bool("boardLocked") ?? chp.BoardLocked;
+                    chp.BoardSize = (int)(d.Num("boardSize") ?? chp.BoardSize);
+                    chp.Opening = d.Str("opening") ?? chp.Opening;
+                    chp.MoveCount = (int)(d.Num("moveCount") ?? chp.MoveCount);
+                    chp.MovesText = d.Str("movesText") ?? chp.MovesText;
+                    chp.EvalText = d.Str("evalText") ?? chp.EvalText;
+                    chp.EvalScore = (float)(d.Num("evalScore") ?? chp.EvalScore);
+                    chp.BestMove = d.Str("bestMove") ?? chp.BestMove;
+                    chp.Depth = (int)(d.Num("depth") ?? chp.Depth);
+                    chp.EngineReady = d.Bool("engineReady") ?? chp.EngineReady;
+                    chp.Note = d.Str("note") ?? chp.Note;
+                    if (Of("chess") != chp) { Open(chp); _s.Play("reveal"); }
+                }
+                break;
+            }
+            case "chess.hide":
+                if (Of("chess") is { Leaving: < 0 } hch) { hch.Dismiss(); Rects(); _s.Play("dismiss"); }
+                break;
             // These wait their turn behind the window itself, which is read from disk first.
             case "guide.at" or "guide.rest" when !_inTurn: Disk(n, () => Draw(() => { _inTurn = true; try { Event(n, d); } finally { _inTurn = false; } })); break;
             case "guide.at": if (Of("guide") is GuidePanel { Leaving: < 0 } gp) { gp.Talking = true; var t0 = gp.Tab; gp.Go((int)(d.Num("tab") ?? 0), (int)(d.Num("card") ?? -1)); if (gp.Tab != t0) { _s.Play("tick", .6f); Touch(gp); Rects(); } Lead(); } break;
@@ -366,6 +794,32 @@ public sealed partial class App
     bool _guiding, _inTurn;
     /// <summary>Takes the pointer to what is being talked about. It moves over NOVA's own window only, and never touches the owner's mouse.</summary>
     void Lead() { if (Of("guide") is not GuidePanel { Leaving: < 0 } p || p.Spot() is not { } at) return; _guiding = true; _mark = null; _leaveAt = 0; _cursorFrom = _cursor ?? new(_eye.X.V, _eye.Y.V); _cursorTo = new(p.X.To + at.X, p.Y.To + at.Y); _cursorT = 0; }
+    void DroppedFiles(string[] paths, string? mode = null)
+    {
+        if (paths.Length == 0) return;
+        var up = Of("upload") as UploadPanel ?? (UploadPanel)Open(new UploadPanel(_e, _t));
+        up.Status = $"Loading {paths.Length} item{(paths.Length == 1 ? "" : "s")}…";
+        if (mode != null) up.Mode = mode;
+        if (_online) _ = Send("upload.load", new { paths, mode });
+    }
+    void ApplyUploadState(JsonElement d)
+    {
+        var up = Of("upload") as UploadPanel ?? (UploadPanel)Open(new UploadPanel(_e, _t));
+        var list = new List<UploadListItem>();
+        if (d.TryGetProperty("items", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            foreach (var it in arr.EnumerateArray())
+                if (it.Str("name") is { Length: > 0 } nm)
+                    list.Add(new(nm, it.Str("kind") ?? "file", (long)(it.Num("size") ?? 0), it.Str("note")));
+        up.Mode = d.Str("mode") ?? up.Mode;
+        up.Items = [.. list];
+        up.FileCount = (int)(d.Num("fileCount") ?? 0);
+        up.FolderCount = (int)(d.Num("folderCount") ?? 0);
+        up.MoreCount = (int)(d.Num("more") ?? 0);
+        up.TotalBytes = (long)(d.Num("totalBytes") ?? 0);
+        up.Status = up.FileCount == 0 && up.FolderCount == 0
+            ? "Drag & drop files or folders here"
+            : "Ready — click Summarize, Solve, Explain, or Find Bugs";
+    }
     void UpsertTimer(JsonElement d)
     {
         if (d.Str("id") is not { Length: > 0 } id) return;

@@ -281,15 +281,211 @@ public sealed partial class HandsService
         return null;
     }
 
-    static byte[] Patch(nint window, int cx, int cy, int half = 12) => Ocr.Grab(cx - half, cy - half, half * 2, half * 2);
+    static byte[] Patch(nint window, int cx, int cy, int half = 18) => Ocr.Grab(cx - half, cy - half, half * 2, half * 2);
 
-    static double PatchDiff(byte[] a, byte[] b)
+    /// <summary>Fraction of pixels inside a square center patch that shifted noticeably in color (ignores tiny cursor hovers).</summary>
+    public static double SquareDiffRatio(byte[] a, byte[] b, int threshold = 28)
     {
-        int n = Math.Min(a.Length, b.Length); if (n == 0) return 0;
-        long sum = 0;
+        int n = Math.Min(a.Length, b.Length); if (n < 4) return 0;
+        int total = n / 4, changed = 0;
         for (int i = 0; i < n; i += 4)
-            sum += Math.Abs(a[i] - b[i]) + Math.Abs(a[i + 1] - b[i + 1]) + Math.Abs(a[i + 2] - b[i + 2]);
-        return sum / (double)(n / 4);
+        {
+            int d = Math.Abs(a[i] - b[i]) + Math.Abs(a[i + 1] - b[i + 1]) + Math.Abs(a[i + 2] - b[i + 2]);
+            if (d >= threshold) changed++;
+        }
+        return changed / (double)total;
+    }
+
+    static readonly System.Text.RegularExpressions.Regex MoveTokenRx = new(
+        @"^(?:O-O-O|O-O|0-0-0|0-0|[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#]?)$",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>Converts Chess.com/Lichess Unicode figurine pieces into standard SAN letters.</summary>
+    static string NormalizeFigurine(string s) => s
+        .Replace("♔", "K").Replace("♚", "K")
+        .Replace("♕", "Q").Replace("♛", "Q")
+        .Replace("♖", "R").Replace("♜", "R")
+        .Replace("♗", "B").Replace("♝", "B")
+        .Replace("♘", "N").Replace("♞", "N")
+        .Replace("♙", "").Replace("♟", "")
+        .Replace("０", "0").Replace("—", "-").Replace("–", "-")
+        .Trim();
+
+    /// <summary>
+    /// Extracts a clean ordered sequence of SAN chess moves from Chess.com sidebar ("1. e4 e5", figurine glyphs)
+    /// or Lichess sidebar/topbar ("1 e4 e5" without dots, horizontal rows) text tokens.
+    /// </summary>
+    public static List<string> ParseMoveList(IEnumerable<string> rawTokens)
+    {
+        var tokens = new List<string>();
+        foreach (var raw in rawTokens)
+        {
+            var norm = NormalizeFigurine(raw);
+            if (norm.Length == 0) continue;
+            foreach (var piece in norm.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+                tokens.Add(piece.Trim(',', ';', '(', ')', '[', ']'));
+        }
+
+        var list = new List<string>();
+        bool sawNumber = false;
+        int expectNext = 1;
+        int movesSinceNum = 0;
+
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            var t = tokens[i];
+            if (t.Length == 0 || t.Contains(':')) continue; // skip clock times like 10:00
+
+            // "1." or "1.e4" or "12."
+            var mDot = System.Text.RegularExpressions.Regex.Match(t, @"^(\d{1,3})\.(.*)$");
+            if (mDot.Success && int.TryParse(mDot.Groups[1].Value, out var num))
+            {
+                if (num == 1 && list.Count > 0 && expectNext > 2) { list.Clear(); expectNext = 1; }
+                if (num == expectNext || (!sawNumber && num == 1))
+                {
+                    sawNumber = true;
+                    expectNext = num + 1;
+                    movesSinceNum = 0;
+                    var rest = mDot.Groups[2].Value.Trim();
+                    if (rest.Length > 0 && MoveTokenRx.IsMatch(rest)) { list.Add(rest.Replace('0', 'O')); movesSinceNum++; }
+                }
+                continue;
+            }
+
+            // Lichess dotless move number: "1" "e4" "e5" "2" "Nf3" "Nc6" (only accept if sequential & followed by a move!)
+            if (int.TryParse(t, out var bareNum) && i + 1 < tokens.Count && MoveTokenRx.IsMatch(tokens[i + 1]))
+            {
+                if (bareNum == 1 && list.Count > 0 && expectNext > 2)
+                {
+                    list.Clear();
+                    sawNumber = true;
+                    expectNext = 2;
+                    movesSinceNum = 0;
+                    continue;
+                }
+                if (bareNum == expectNext)
+                {
+                    sawNumber = true;
+                    expectNext = bareNum + 1;
+                    movesSinceNum = 0;
+                    continue;
+                }
+            }
+
+            if (sawNumber && movesSinceNum < 2 && MoveTokenRx.IsMatch(t))
+            {
+                list.Add(t.Replace('0', 'O'));
+                movesSinceNum++;
+            }
+        }
+        return list;
+    }
+
+    /// <summary>Reads the live SAN move list (White + Black moves) from Chess.com sidebar or Lichess sidebar/topbar via UIA + OCR fallback.</summary>
+    public async Task<List<string>> ReadMoveList(nint window, ChessBoard? board = null, CancellationToken c = default)
+    {
+        if (window == 0) return [];
+        var tagged = await Within(() =>
+        {
+            var res = new List<(int Zone, string Text)>();
+            try
+            {
+                var req = Uia.Auto.CreateCacheRequest();
+                req.AddProperty(UIA_PropertyIds.UIA_NamePropertyId);
+                req.AddProperty(UIA_PropertyIds.UIA_ControlTypePropertyId);
+                req.AddProperty(UIA_PropertyIds.UIA_BoundingRectanglePropertyId);
+                var root = Uia.Auto.ElementFromHandle(window);
+                var all = root.FindAllBuildCache(TreeScope.TreeScope_Descendants, Uia.Auto.CreateTrueCondition(), req);
+                for (int i = 0; i < Math.Min(all?.Length ?? 0, 2000); i++)
+                {
+                    var e = all!.GetElement(i);
+                    var n = NormalizeFigurine(e.CachedName ?? "");
+                    if (n.Length is 0 or > 48) continue;
+                    var ct = e.CachedControlType;
+                    if (ct is not (UIA_ControlTypeIds.UIA_TextControlTypeId or UIA_ControlTypeIds.UIA_DataItemControlTypeId or UIA_ControlTypeIds.UIA_ListItemControlTypeId or UIA_ControlTypeIds.UIA_CustomControlTypeId or UIA_ControlTypeIds.UIA_HyperlinkControlTypeId))
+                        continue;
+                    if (!n.Contains('.') && !int.TryParse(n, out _) && !MoveTokenRx.IsMatch(n) && !n.Contains(' ')) continue;
+                    int zone = 0;
+                    if (board != null)
+                    {
+                        var rc = e.CachedBoundingRectangle;
+                        int cx = (rc.left + rc.right) / 2, cy = (rc.top + rc.bottom) / 2;
+                        if (cx >= board.X + board.Size - 10) zone = 1;
+                        else if (cy <= board.Y + 12 && cx >= board.X - 40 && cx <= board.X + board.Size + 80) zone = 2;
+                    }
+                    res.Add((zone, n));
+                }
+            }
+            catch (COMException) { }
+            return res;
+        }, 1800, c) ?? [];
+
+        var best = ParseMoveList(tagged.Where(x => x.Zone == 1).Select(x => x.Text));
+        var topParsed = ParseMoveList(tagged.Where(x => x.Zone == 2).Select(x => x.Text));
+        if (topParsed.Count > best.Count) best = topParsed;
+        if (best.Count == 0)
+        {
+            var winParsed = ParseMoveList(tagged.Select(x => x.Text));
+            if (winParsed.Count > best.Count) best = winParsed;
+        }
+
+        // OCR fallback on Chess.com/Lichess sidebar and Lichess topbar when UIA doesn't expose move text.
+        if (best.Count == 0 && board != null && Win.GetWindowRect(window, out var wr))
+        {
+            static async Task<List<string>> OcrBox(Box box)
+            {
+                if (box.W < 40 || box.H < 24) return [];
+                try
+                {
+                    var words = await Ocr.Read(box);
+                    var ordered = words.OrderBy(w => w.Line).ThenBy(w => w.X).Select(w => w.Text);
+                    return ParseMoveList(ordered);
+                }
+                catch { return []; }
+            }
+
+            int sbLeft = board.X + board.Size + 4;
+            int sbW = Math.Clamp(wr.Right - sbLeft - 6, 0, 520);
+            int sbTop = Math.Max(wr.Top, board.Y - 24);
+            int sbH = Math.Clamp(Math.Min(board.Size + 80, wr.Bottom - sbTop), 0, 900);
+            var ocrSide = await OcrBox(new Box { Left = sbLeft, Top = sbTop, Right = sbLeft + sbW, Bottom = sbTop + sbH });
+            if (ocrSide.Count > best.Count) best = ocrSide;
+
+            int tbLeft = Math.Max(wr.Left, board.X - 16);
+            int tbTop = Math.Max(wr.Top, board.Y - 96);
+            int tbW = Math.Clamp(board.Size + 40, 0, wr.Right - tbLeft);
+            int tbH = Math.Clamp(board.Y - tbTop + 8, 0, 100);
+            var ocrTop = await OcrBox(new Box { Left = tbLeft, Top = tbTop, Right = tbLeft + tbW, Bottom = tbTop + tbH });
+            if (ocrTop.Count > best.Count) best = ocrTop;
+        }
+
+        return best;
+    }
+
+    /// <summary>
+    /// Measures change in internal luminance edge/gradient energy between two square patches.
+    /// Flat yellow selection highlights or legal-move dots shift tint with near-zero edge delta,
+    /// whereas a real chess piece arriving or leaving produces a large edge delta.
+    /// </summary>
+    public static double PieceEdgeDelta(byte[] a, byte[] b, int side = 36)
+    {
+        int expected = side * side * 4;
+        if (a.Length < expected || b.Length < expected || side < 4) return 0;
+        double sum = 0;
+        int count = 0;
+        static double Lum(byte[] px, int o) => px[o + 2] * 0.299 + px[o + 1] * 0.587 + px[o] * 0.114;
+        for (int y = 1; y < side - 1; y++)
+        {
+            for (int x = 1; x < side - 1; x++)
+            {
+                int o = (y * side + x) * 4;
+                double ga = Math.Abs(Lum(a, o + 4) - Lum(a, o - 4)) + Math.Abs(Lum(a, o + side * 4) - Lum(a, o - side * 4));
+                double gb = Math.Abs(Lum(b, o + 4) - Lum(b, o - 4)) + Math.Abs(Lum(b, o + side * 4) - Lum(b, o - side * 4));
+                sum += Math.Abs(ga - gb);
+                count++;
+            }
+        }
+        return count == 0 ? 0 : sum / count;
     }
 
     /// <summary>Moves a piece (or clicks a single square) on an on-screen chessboard using algebraic coordinates like e2 and e4.</summary>
@@ -313,36 +509,59 @@ public sealed partial class HandsService
 
         var t = to.Trim().ToLowerInvariant();
         var (x2, y2) = board.Center(t);
+        pointer?.Clear();
+        await Task.Delay(50, c);
+        var movesBefore = await ReadMoveList(window, board, c);
         var before1 = Patch(window, x1, y1);
         var before2 = Patch(window, x2, y2);
 
+        async Task<bool> CheckMoved()
+        {
+            await Task.Delay(340, c);
+            // Ground-truth check: if the browser exposes a live move list, verify ply count actually increased!
+            var movesAfter = await ReadMoveList(window, board, c);
+            if (movesBefore.Count > 0 || movesAfter.Count > 0)
+            {
+                if (movesAfter.Count > movesBefore.Count) return true;
+                if (movesBefore.Count > 0 && movesAfter.Count == movesBefore.Count) return false;
+            }
+            // Fallback pixel check: require real piece-edge change (ignores flat yellow selection highlights!).
+            var e1 = PieceEdgeDelta(before1, Patch(window, x1, y1));
+            var e2 = PieceEdgeDelta(before2, Patch(window, x2, y2));
+            return e1 >= 8.0 && e2 >= 8.0;
+        }
+
+        bool changed = false;
         if (drag)
         {
             var d = await Drag(window, x1, y1, x2, y2, c);
             if (!d.Ok) return d;
+            changed = await CheckMoved();
+            if (!changed)
+            {
+                // Retry with clean click-to-move if drag didn't register.
+                var c1 = await ClickAt(window, x1, y1, "click", c);
+                await Task.Delay(120, c);
+                var c2 = await ClickAt(window, x2, y2, "click", c);
+                if (c1.Ok && c2.Ok) changed = await CheckMoved();
+            }
         }
         else
         {
             var c1 = await ClickAt(window, x1, y1, "click", c);
             if (!c1.Ok) return c1;
-            await Task.Delay(130, c);
+            await Task.Delay(120, c);
             var c2 = await ClickAt(window, x2, y2, "click", c);
             if (!c2.Ok) return c2;
-        }
-
-        await Task.Delay(260, c);
-        var changed = PatchDiff(before1, Patch(window, x1, y1)) > 6 || PatchDiff(before2, Patch(window, x2, y2)) > 6;
-        if (!changed && !drag)
-        {
-            // Some boards ignore click-to-move and only accept drag-and-drop.
-            var d = await Drag(window, x1, y1, x2, y2, c);
-            if (d.Ok)
+            changed = await CheckMoved();
+            if (!changed)
             {
-                await Task.Delay(260, c);
-                changed = PatchDiff(before1, Patch(window, x1, y1)) > 6 || PatchDiff(before2, Patch(window, x2, y2)) > 6;
+                // Some boards ignore click-to-move and only accept drag-and-drop.
+                var d = await Drag(window, x1, y1, x2, y2, c);
+                if (d.Ok) changed = await CheckMoved();
             }
         }
-        return new(true, changed ? $"Moved {f} to {t}." : $"Clicked {f} then {t}, but couldn't confirm the piece moved.", changed,
+        return new(true, changed ? $"Moved {f} to {t}." : $"Tried {f} to {t}, but the move did NOT happen on the board (illegal move, wrong turn, or piece blocked).", changed,
             new { from = f, to = t, p1 = new { x = x1, y = y1 }, p2 = new { x = x2, y = y2 }, board = new { board.X, board.Y, board.Size, board.WhiteAtBottom } });
     }
 }

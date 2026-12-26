@@ -38,7 +38,7 @@ public abstract class Panel(Engine e, Words w)
     protected virtual float Thin => .62f;
 
     /// <summary>Light drawn outside the glass has only the desktop behind it, so over a bright page it deepens instead of washing out.</summary>
-    protected Vector4 Edge(Vector4 c) => Vector4.Lerp(c, Vector4.Lerp(new(.02f, .36f, .86f, 1), new(.80f, .03f, .05f, 1), E.Crimson), Mo.Sat((_dense.V - .76f) / .12f));
+    protected Vector4 Edge(Vector4 c) => Vector4.Lerp(c, E.Chess ? new(.92f, .94f, .98f, 1) : Vector4.Lerp(new(.02f, .36f, .86f, 1), new(.80f, .03f, .05f, 1), E.Crimson), Mo.Sat((_dense.V - .76f) / .12f));
     /// <summary>The light that carries a window in and then settles to a short line at its outer side.</summary>
     void Rail(float x, float rail)
     {
@@ -53,7 +53,7 @@ public abstract class Panel(Engine e, Words w)
     }
     protected virtual bool AlwaysClose => false; protected virtual (float X, float Y) CloseAt => (Right ? 24 : W - 40, 22);
     protected bool In(float x, float y, float w, float h) => Mouse.X >= x && Mouse.Y >= y && Mouse.X <= x + w && Mouse.Y <= y + h;
-    protected Vector4 Ink => Vector4.Lerp(Tone.Ink, new(1, .74f, .70f, 1), E.Crimson); protected Vector4 Accent => Vector4.Lerp(Tone.Cyan, Tone.Crimson, E.Crimson);
+    protected Vector4 Ink => E.Chess ? Vector4.Lerp(Tone.Ink, new(1, 1, 1, 1), E.Crimson) : Vector4.Lerp(Tone.Ink, new(1, .74f, .70f, 1), E.Crimson); protected Vector4 Accent => E.Chess ? Vector4.Lerp(Tone.Cyan, new(.96f, .97f, 1, 1), E.Crimson) : Vector4.Lerp(Tone.Cyan, Tone.Crimson, E.Crimson);
 
     // ---- what contents are made of ----
     protected float Show(float delay, float len = .5f) => Still ? 1 : Mo.Sat((Age - Cue.Glass + .08f - delay) / len);

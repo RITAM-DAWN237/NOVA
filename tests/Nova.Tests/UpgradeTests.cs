@@ -348,4 +348,412 @@ public class UpgradeTests : IDisposable
         Assert.Equal("arduino.cc", parsed[0].Domain);
         Assert.Equal("https://www.arduino.cc/", parsed[0].Url);
     }
+
+    [Theory]
+    [InlineData("bring file upload", "upload.open")]
+    [InlineData("Bring folder upload.", "upload.open")]
+    [InlineData("open file upload window", "upload.open")]
+    [InlineData("upload a folder", "upload.open")]
+    public void Upload_voice_commands_route_to_upload_open(string said, string expected)
+        => Assert.Equal(expected, Nova.Core.Mind.Router.Read(said)?.Name);
+
+    [Fact]
+    public void Upload_box_reads_folder_skips_build_dirs_and_clears_cleanly()
+    {
+        var proj = Path.Combine(_dir, "sample-proj");
+        Directory.CreateDirectory(Path.Combine(proj, "node_modules", "pkg"));
+        Directory.CreateDirectory(Path.Combine(proj, "src"));
+        File.WriteAllText(Path.Combine(proj, "README.md"), "# Demo Project\nCalculates sums.");
+        File.WriteAllText(Path.Combine(proj, "src", "app.py"), "def add(a, b): return a + b");
+        File.WriteAllText(Path.Combine(proj, "node_modules", "pkg", "ignored.js"), "ignored()");
+
+        using var k = new Nova.Service.Kernel(_dir, _clock, _ => []);
+        k.Uploads.Load([proj], "folder");
+        Assert.True(k.Uploads.HasItems);
+        Assert.Contains("README.md", k.Uploads.Content);
+        Assert.Contains("app.py", k.Uploads.Content);
+        Assert.DoesNotContain("ignored.js", k.Uploads.Content);
+        var prompt = k.Uploads.BuildPrompt("summarize");
+        Assert.Contains("read-only information", prompt);
+        k.Uploads.Clear();
+        Assert.False(k.Uploads.HasItems);
+        Assert.Empty(k.Uploads.Content);
+    }
+
+    [Theory]
+    [InlineData("+91 98765-43210", "+919876543210")]
+    [InlineData("(555) 123-4567", "5551234567")]
+    [InlineData("100", "100")]
+    [InlineData("987;rm -rf", null)]
+    [InlineData("abc1234567", null)]
+    [InlineData("12", null)]
+    public void Call_kit_cleans_valid_numbers_and_rejects_injection(string raw, string? expected)
+        => Assert.Equal(expected, Nova.Service.CallKit.CleanNumber(raw));
+
+    [Fact]
+    public void Call_kit_saves_finds_lists_and_removes_contacts()
+    {
+        using var k = new Nova.Service.Kernel(_dir, _clock, _ => []);
+        Assert.True(Nova.Service.CallKit.SaveContact(k, "Mom", "+91 98765 43210"));
+        Assert.Single(Nova.Service.CallKit.ListContacts(k));
+        var hit = Nova.Service.CallKit.FindContact(k, "mom");
+        Assert.NotNull(hit);
+        Assert.Equal("+919876543210", hit!.Number);
+        Assert.True(Nova.Service.CallKit.RemoveContact(k, "Mom"));
+        Assert.Empty(Nova.Service.CallKit.ListContacts(k));
+    }
+
+    [Theory]
+    [InlineData("call Mom", "call")]
+    [InlineData("dial +91 98765 43210", "call")]
+    [InlineData("open phone link", "phone.link")]
+    [InlineData("call me Nova", null)]
+    [InlineData("call back later", null)]
+    public void Call_voice_commands_route_safely(string said, string? expected)
+        => Assert.Equal(expected, Nova.Core.Mind.Router.Read(said)?.Name);
+
+    [Fact]
+    public void Call_kit_builds_safe_whatsapp_deep_links()
+    {
+        Assert.Equal("whatsapp://send?phone=919876543210&text=Hi%20there", Nova.Service.CallKit.BuildWhatsAppUrl("+91 98765 43210", "Hi there"));
+        Assert.Equal("https://web.whatsapp.com/send?phone=919876543210", Nova.Service.CallKit.BuildWhatsAppUrl("+91 98765 43210", null, web: true));
+        Assert.Null(Nova.Service.CallKit.BuildWhatsAppUrl("not-a-number", "hi"));
+    }
+
+    [Theory]
+    [InlineData("wifi", true)]
+    [InlineData("bluetooth", true)]
+    [InlineData("sound", true)]
+    [InlineData("display", true)]
+    [InlineData("cmd.exe", false)]
+    public void Deck_kit_only_allows_safe_settings_uris(string key, bool allowed)
+        => Assert.Equal(allowed, Nova.Service.DeckKit.IsAllowedSetting(key));
+
+    [Theory]
+    [InlineData("open quick settings", "deck.open")]
+    [InlineData("open quick panel", "deck.open")]
+    [InlineData("open media deck", "deck.open")]
+    [InlineData("show media controls", "deck.open")]
+    [InlineData("dark mode on", "dark.mode")]
+    [InlineData("light mode", "dark.mode")]
+    [InlineData("toggle dark mode", "dark.mode")]
+    public void Deck_and_dark_mode_commands_route_cleanly(string said, string expected)
+        => Assert.Equal(expected, Nova.Core.Mind.Router.Read(said)?.Name);
+
+    [Fact]
+    public void Humour_level_persists_clamps_and_updates_persona_prompt()
+    {
+        using var k = new Nova.Service.Kernel(_dir, _clock, _ => []);
+        Assert.Equal(50, Conversation.GetHumour(k));
+        Assert.Equal(100, Conversation.SetHumour(k, 150));
+        Assert.Equal(100, Conversation.GetHumour(k));
+        Assert.Contains("TARS", Conversation.HumourPrompt(100));
+        Assert.Equal(0, Conversation.SetHumour(k, -10));
+        Assert.Equal("false", k.Settings.Get("humour"));
+        Assert.Contains("strictly serious", Conversation.HumourPrompt(0));
+    }
+
+    [Theory]
+    [InlineData("set humour to 75%", "humour")]
+    [InlineData("humor level 100", "humour")]
+    [InlineData("what's your humour level?", "humour")]
+    [InlineData("turn humour down", "humour")]
+    [InlineData("humour 0%", "humour")]
+    public void Humour_voice_commands_route_cleanly(string said, string expected)
+        => Assert.Equal(expected, Nova.Core.Mind.Router.Read(said)?.Name);
+
+    [Fact]
+    public void Cyber_mode_toggles_cleanly_is_mutually_exclusive_with_deep_focus_and_hashes_files()
+    {
+        using var k = new Nova.Service.Kernel(_dir, _clock, _ => []);
+        Assert.False(k.Assistant.CyberActive);
+        k.Assistant.Eye(true);
+        Assert.True(k.Assistant.DeepFocusActive);
+        k.Assistant.SetCyber(true);
+        Assert.True(k.Assistant.CyberActive);
+        Assert.False(k.Assistant.DeepFocusActive);
+        Assert.Contains("CYBER MODE", Nova.Service.CyberKit.Prompt(true));
+        k.Assistant.Eye(true);
+        Assert.True(k.Assistant.DeepFocusActive);
+        Assert.False(k.Assistant.CyberActive);
+
+        var f = Path.Combine(_dir, "sample.txt");
+        File.WriteAllText(f, "nova-cyber");
+        var hashed = Nova.Service.CyberKit.FileHash(f);
+        Assert.Contains("SHA-256:", hashed);
+    }
+
+    [Theory]
+    [InlineData("cyber mode", "cyber.mode")]
+    [InlineData("cyber mode on", "cyber.mode")]
+    [InlineData("switch to cyber mode", "cyber.mode")]
+    [InlineData("cyber mode off", "cyber.mode")]
+    [InlineData("exit cyber mode", "cyber.mode")]
+    [InlineData("normal mode", "cyber.mode")]
+    public void Cyber_mode_voice_commands_route_cleanly(string said, string expected)
+        => Assert.Equal(expected, Nova.Core.Mind.Router.Read(said)?.Name);
+
+    [Fact]
+    public void Study_kit_tracks_session_pomodoro_flashcards_exams_quiz_and_distractions()
+    {
+        using var k = new Nova.Service.Kernel(_dir, _clock, _ => []);
+        k.Study.StartSession("DSA", "Trees & Graphs");
+        Assert.True(k.Study.SessionActive);
+        Assert.Contains("DSA", k.Study.TutorPrompt());
+
+        var pomo = k.Study.StartPomodoro(25, "focus", "DSA Block");
+        Assert.Contains("25 minutes", pomo);
+        Assert.NotEmpty(k.Reminders.ActiveTimers());
+        k.Study.StopPomodoro();
+        Assert.Empty(k.Reminders.ActiveTimers());
+
+        Assert.True(Nova.Service.StudyKit.IsDistracting("Funny Memes - Reddit", "Chrome"));
+        Assert.False(Nova.Service.StudyKit.IsDistracting("DSA Tutorial - Binary Trees", "Chrome"));
+
+        k.Study.SetFlashcards([
+            new Nova.Service.Flashcard { Front = "Q1", Back = "A1", Topic = "DSA" },
+            new Nova.Service.Flashcard { Front = "Q2", Back = "A2", Topic = "DSA" },
+        ], open: false);
+        k.Study.GradeCard(false); // Q1 missed -> re-queued soon
+        k.Study.GradeCard(true);  // Q2 mastered
+
+        var exam = k.Study.AddExam("DSA", _clock.Now.LocalDateTime.AddDays(10).ToString("yyyy-MM-dd"), scheduleReminders: false);
+        Assert.Equal("DSA", exam.Subject);
+        Assert.True(k.Study.MarkTopic("DSA", "Graphs", "weak"));
+        Assert.Contains("Graphs", k.Study.ListExams()[0].WeakTopics);
+
+        Assert.Contains("1/2", k.Study.RecordQuiz(true) is { } ? k.Study.RecordQuiz(false, "Graphs") : "");
+        var summary = k.Study.EndSession();
+        Assert.Contains("Study session logged", summary);
+    }
+
+    [Theory]
+    [InlineData("open study hub", "study.hub")]
+    [InlineData("start 25 5 pomodoro", "study.pomo")]
+    [InlineData("take a 5 minute study break", "study.pomo")]
+    [InlineData("show flashcards", "study.flashcards")]
+    [InlineData("flip card", "study.flashcards")]
+    [InlineData("focus guard off", "study.guard")]
+    [InlineData("unpin note", "study.note.close")]
+    [InlineData("show quiz", "study.quiz")]
+    [InlineData("close quiz", "study.quiz")]
+    public void Study_hub_voice_commands_route_cleanly(string said, string expected)
+        => Assert.Equal(expected, Nova.Core.Mind.Router.Read(said)?.Name);
+
+    [Fact]
+    public void Quiz_supports_mcq_open_mode_toggle_weak_topics_results_and_retry()
+    {
+        using var k = new Nova.Service.Kernel(_dir, _clock, _ => []);
+        k.Study.StartQuiz("DSA", [
+            new Nova.Service.QuizQuestion { Prompt = "FIFO structure?", Options = ["Stack", "Queue", "Tree", "Graph"], Answer = "Queue", Topic = "Queues" },
+            new Nova.Service.QuizQuestion { Prompt = "Binary search time?", Options = ["O(n)", "O(log n)", "O(1)", "O(n^2)"], Answer = "O(log n)", Topic = "Searching" },
+        ], withOptions: true);
+
+        var r1 = k.Study.AnswerQuiz("B"); // Queue -> correct
+        Assert.True(r1.Correct);
+        k.Study.NextQuiz();
+        k.Study.ToggleQuizOptions(); // switch to open-ended live
+        var r2 = k.Study.AnswerQuiz("wrong guess"); // incorrect
+        Assert.False(r2.Correct);
+        k.Study.NextQuiz(); // triggers finished / results
+
+        var json = System.Text.Json.JsonSerializer.Serialize(k.Study.QuizPayload());
+        Assert.Contains("\"finished\":true", json);
+        Assert.Contains("\"runCorrect\":1", json);
+        Assert.Contains("Searching", json);
+
+        k.Study.RetryQuiz();
+        var reset = System.Text.Json.JsonSerializer.Serialize(k.Study.QuizPayload());
+        Assert.Contains("\"finished\":false", reset);
+        Assert.Contains("\"runTotal\":0", reset);
+    }
+
+    [Fact]
+    public async Task Cyber_kit_url_risk_crypto_password_secrets_and_arp_work_offline()
+    {
+        // UrlRiskCheck
+        Assert.Contains("LOW", Nova.Service.CyberKit.UrlRiskCheck("https://example.com/docs"));
+        Assert.Contains("HIGH", Nova.Service.CyberKit.UrlRiskCheck("http://user:pass@192.168.1.1/login"));
+        Assert.Contains("xn--", Nova.Service.CyberKit.UrlRiskCheck("https://xn--pple-43d.com"));
+
+        // CryptoTool
+        var b64 = Nova.Service.CyberKit.CryptoTool("b64_encode", "nova-cyber");
+        Assert.Equal("nova-cyber", Nova.Service.CyberKit.CryptoTool("b64_decode", b64));
+        var hex = Nova.Service.CyberKit.CryptoTool("hex_encode", "OK");
+        Assert.Equal("OK", Nova.Service.CyberKit.CryptoTool("hex_decode", hex));
+        Assert.Equal("uryyb", Nova.Service.CyberKit.CryptoTool("rot13", "hello"));
+        Assert.Equal(64, Nova.Service.CyberKit.CryptoTool("sha256", "abc").Length);
+        var jwt = Nova.Service.CyberKit.CryptoTool("jwt_decode", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJub3ZhIn0.sig");
+        Assert.Contains("\"sub\":\"nova\"", jwt);
+        var cidr = Nova.Service.CyberKit.CryptoTool("cidr", "192.168.1.0/24");
+        Assert.Contains("255.255.255.0", cidr);
+        Assert.Contains("254", cidr);
+
+        // PasswordCheck (offline)
+        Assert.Contains("WEAK", await Nova.Service.CyberKit.PasswordCheck("12345", checkBreach: false));
+        Assert.Contains("VERY STRONG", await Nova.Service.CyberKit.PasswordCheck("Tr0ub4dor&3!Nova#2026", checkBreach: false));
+
+        // ScanSecrets
+        var dirty = "const k = 'AIzaSyDummyKeyValueForTesting12345'; MD5(x); eval(y); Access-Control-Allow-Origin: '*'; SELECT * FROM u WHERE id='" + " + id";
+        var flagged = Nova.Service.CyberKit.ScanSecrets(dirty);
+        Assert.Contains("API key", flagged);
+        Assert.Contains("Weak hash", flagged);
+        Assert.Contains("eval/exec", flagged);
+        Assert.Contains("CORS", flagged);
+        Assert.Contains("clean", Nova.Service.CyberKit.ScanSecrets("public int Add(int a, int b) => a + b;"));
+
+        // ParseArp
+        const string arpSample = """
+            Interface: 192.168.1.14 --- 0x7
+              Internet Address      Physical Address      Type
+              192.168.1.1           aa-bb-cc-dd-ee-01     dynamic
+              192.168.1.255         ff-ff-ff-ff-ff-ff     static
+              224.0.0.22            01-00-5e-00-00-16     static
+              192.168.1.20          12-34-56-78-9a-bc     dynamic
+            """;
+        var devices = Nova.Service.CyberKit.ParseArp(arpSample);
+        Assert.Equal(2, devices.Count);
+        Assert.Equal("192.168.1.1", devices[0].Ip);
+        Assert.Equal("192.168.1.20", devices[1].Ip);
+    }
+
+    [Theory]
+    [InlineData("open cyber panel", "cyber.hub")]
+    [InlineData("show cyber hub", "cyber.hub")]
+    [InlineData("check my public ip", "cyber.geo")]
+    [InlineData("check lan devices", "cyber.lan")]
+    [InlineData("list wifi devices", "cyber.lan")]
+    public void Cyber_white_hat_voice_commands_route_cleanly(string said, string expected)
+        => Assert.Equal(expected, Nova.Core.Mind.Router.Read(said)?.Name);
+
+    [Fact]
+    public void Chess_kit_tracks_moves_openings_pgn_exclusivity_and_uci_info()
+    {
+        using var k = new Nova.Service.Kernel(_dir, _clock, _ => []);
+        Assert.False(k.Assistant.ChessActive);
+        k.Assistant.SetCyber(true);
+        Assert.True(k.Assistant.CyberActive);
+        k.Assistant.SetChess(true);
+        Assert.True(k.Assistant.ChessActive);
+        Assert.False(k.Assistant.CyberActive);
+        Assert.Contains("WHITE & PLATINUM", Nova.Service.ChessKit.Prompt(true));
+
+        k.Chess.RecordMove("e2e4");
+        k.Chess.RecordMove("e7e5");
+        k.Chess.RecordMove("g1f3");
+        k.Chess.RecordMove("b8c6");
+        k.Chess.RecordMove("f1c4");
+        Assert.Equal("Italian Game", k.Chess.Opening);
+
+        var pgn = k.Chess.BuildPgn("Player", "Bot");
+        Assert.Contains("1. e2e4 e7e5", pgn);
+        Assert.Contains("Italian Game", pgn);
+        Assert.Equal("f1c4", k.Chess.UndoMove());
+        k.Chess.ResetGame();
+        Assert.Equal("Starting position", k.Chess.Opening);
+
+        // Spoken move parser
+        Assert.Equal(("e1", "g1", "O-O"), Nova.Service.ChessKit.ParseSpokenMove("castle kingside", whiteAtBottom: true));
+        Assert.Equal(("e8", "c8", "O-O-O"), Nova.Service.ChessKit.ParseSpokenMove("long castle", whiteAtBottom: false));
+        Assert.Equal(("e2", "e4", "e2e4"), Nova.Service.ChessKit.ParseSpokenMove("move e2 to e4", whiteAtBottom: true));
+
+        // Phase 2 UCI info parser
+        var cp = Nova.Service.ChessKit.ParseUciInfoLine("info depth 14 score cp 38 nodes 12345 pv e2e4 e7e5");
+        Assert.NotNull(cp);
+        Assert.Equal(14, cp!.Value.Depth);
+        Assert.Equal("+0.38", cp.Value.EvalText);
+        Assert.Equal("e2e4", cp.Value.PvFirst);
+
+        var mate = Nova.Service.ChessKit.ParseUciInfoLine("info depth 12 score mate -3 pv d8h4");
+        Assert.NotNull(mate);
+        Assert.Equal("-M3", mate!.Value.EvalText);
+        Assert.Equal(-10, mate.Value.EvalScore);
+
+        k.Assistant.Eye(true);
+        Assert.False(k.Assistant.ChessActive);
+        Assert.True(k.Assistant.DeepFocusActive);
+    }
+
+    [Theory]
+    [InlineData("chess mode", "chess.mode")]
+    [InlineData("chess mode off", "chess.mode")]
+    [InlineData("exit chess mode", "chess.mode")]
+    [InlineData("open chess panel", "chess.hub")]
+    [InlineData("flip the board", "chess.flip")]
+    [InlineData("lock the chessboard", "chess.lock")]
+    [InlineData("copy pgn", "chess.pgn")]
+    public void Chess_mode_voice_commands_route_cleanly(string said, string expected)
+        => Assert.Equal(expected, Nova.Core.Mind.Router.Read(said)?.Name);
+
+    [Fact]
+    public void Chess_history_persists_deduplicates_syncs_san_and_verifies_square_diff()
+    {
+        using (var k1 = new Nova.Service.Kernel(_dir, _clock, _ => []))
+        {
+            Assert.True(k1.Chess.RecordMove("d2d4"));
+            Assert.False(k1.Chess.RecordMove("d2d4")); // immediate duplicate suppressed
+            Assert.Single(k1.Chess.MovesSnapshot());
+            Assert.True(k1.Chess.SyncMoves(["e4", "e5", "Nf3", "Nc6", "Bc4"]));
+            Assert.Equal("Italian Game", k1.Chess.Opening);
+            k1.Chess.SetSide(false);
+        }
+
+        // Reload from SQLite settings on fresh Kernel
+        using (var k2 = new Nova.Service.Kernel(_dir, _clock, _ => []))
+        {
+            Assert.Equal(5, k2.Chess.MovesSnapshot().Count);
+            Assert.Equal("Italian Game", k2.Chess.Opening);
+            Assert.Contains("1. e4 e5", k2.Chess.SummaryForVoice());
+        }
+
+        // ParseMoveList from Chess.com / Lichess DOM tokens (incl. figurines, dotless Lichess, clocks/ratings noise)
+        var parsed = HandsService.ParseMoveList(["Play", "1.", "e4", "c5", "2.", "Nf3", "d6", "3.d4", "cxd4"]);
+        Assert.Equal(["e4", "c5", "Nf3", "d6", "d4", "cxd4"], parsed);
+        var chessComFigurine = HandsService.ParseMoveList(["10:00", "1.", "e4", "e5", "2.", "♘f3", "♞c6", "3.", "♗c4"]);
+        Assert.Equal(["e4", "e5", "Nf3", "Nc6", "Bc4"], chessComFigurine);
+        var lichessDotless = HandsService.ParseMoveList(["1500", "9:58", "1", "d4", "d5", "2", "Bf4", "Nf6", "3", "e3", "e6"]);
+        Assert.Equal(["d4", "d5", "Bf4", "Nf6", "e3", "e6"], lichessDotless);
+        var restarted = HandsService.ParseMoveList(["1.", "e4", "e5", "2.", "Nf3", "1.", "d4", "d5"]);
+        Assert.Equal(["d4", "d5"], restarted);
+
+        // SquareDiffRatio ignores tiny hover dots (<5% changed) and detects real piece movement
+        var a = new byte[400 * 4];
+        var b = (byte[])a.Clone();
+        for (int i = 0; i < 8 * 4; i += 4) b[i] = 255; // 2% changed
+        Assert.True(HandsService.SquareDiffRatio(a, b) < 0.05);
+        for (int i = 0; i < 120 * 4; i += 4) b[i] = 255; // 30% changed
+        Assert.True(HandsService.SquareDiffRatio(a, b) >= 0.25);
+    }
+
+    [Fact]
+    public void Chess_board_state_replays_san_catches_illegal_moves_and_ignores_flat_selection_tint()
+    {
+        var replay = Nova.Service.ChessBoardState.Replay(["e4", "e5", "Nf3", "Nc6", "Bc4", "Bc5", "O-O", "Nf6"]);
+        Assert.True(replay.Ok);
+        Assert.Equal('w', replay.Turn);
+        Assert.Equal(["e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "f8c5", "e1g1", "g8f6"], replay.UciMoves);
+        Assert.Equal("r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 w kq - 6 5", replay.Fen);
+
+        // Catches impossible bishop move c1 -> c4 before clicking!
+        var st = new Nova.Service.ChessBoardState();
+        Assert.Null(st.ApplySan("c1c4"));
+        Assert.False(st.IsLegalUci("c1", "c4"));
+        Assert.True(st.IsLegalUci("e2", "e4"));
+
+        // PieceEdgeDelta ignores uniform yellow selection highlight (~0 edge delta) vs real piece shape
+        const int side = 36;
+        var empty = new byte[side * side * 4];
+        var tinted = new byte[side * side * 4];
+        for (int i = 0; i < tinted.Length; i += 4) { tinted[i] = 40; tinted[i + 1] = 210; tinted[i + 2] = 230; tinted[i + 3] = 255; }
+        Assert.Equal(0.0, HandsService.PieceEdgeDelta(empty, tinted, side), 4);
+
+        var withPiece = (byte[])empty.Clone();
+        for (int y = 10; y < 26; y++)
+            for (int x = 10; x < 26; x++)
+            {
+                int o = (y * side + x) * 4;
+                withPiece[o] = withPiece[o + 1] = withPiece[o + 2] = 240; withPiece[o + 3] = 255;
+            }
+        Assert.True(HandsService.PieceEdgeDelta(empty, withPiece, side) >= 12.0);
+    }
 }

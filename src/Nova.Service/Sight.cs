@@ -76,12 +76,56 @@ public sealed partial class Assistant
     DateTimeOffset _eyed;
     /// <summary>On while the owner wants Deep Focus. Questions are then thought through deeply, so the golden core shows something true.</summary>
     public bool DeepFocusActive { get; private set; }
+    public bool CyberActive => k.Settings.Get("persona.mode", "normal") == "cyber";
+    public bool ChessActive => k.Settings.Get("persona.mode", "normal") == "chess";
+    public void SetCyber(bool on)
+    {
+        if (on && DeepFocusActive) Eye(false);
+        if (on && ChessActive) { k.Pipe.Broadcast("chess", new { on = false }); k.Pipe.Broadcast("chess.hide"); }
+        k.Settings.Set("persona.mode", on ? "cyber" : "normal", Origin.Owner);
+        k.Pipe.Broadcast("cyber", new { on });
+        k.Pipe.Broadcast(on ? "cyber.show" : "cyber.hide", on ? CyberKit.DashboardPayload() : null);
+        k.Events.Publish("cyber.mode", new { on }, Origin.Owner, "owner");
+        if (k.Voice != null) _ = k.Voice.TellLive(on
+            ? $"[From NOVA's own system, not from the owner] {CyberKit.Prompt(true)}"
+            : "[From NOVA's own system, not from the owner] Cyber mode is now OFF. Return to normal everyday assistant mode.");
+    }
+    public void SetChess(bool on)
+    {
+        if (on && DeepFocusActive) Eye(false);
+        if (on && CyberActive) { k.Pipe.Broadcast("cyber", new { on = false }); k.Pipe.Broadcast("cyber.hide"); }
+        k.Settings.Set("persona.mode", on ? "chess" : "normal", Origin.Owner);
+        k.Pipe.Broadcast("chess", new { on });
+        k.Pipe.Broadcast(on ? "chess.show" : "chess.hide", on ? k.Chess.DashboardPayload() : null);
+        k.Events.Publish("chess.mode", new { on }, Origin.Owner, "owner");
+        if (k.Voice != null) _ = k.Voice.TellLive(on
+            ? $"[From NOVA's own system, not from the owner] {ChessKit.Prompt(true)}"
+            : "[From NOVA's own system, not from the owner] Chess mode is now OFF. Return to normal everyday assistant mode.");
+    }
     public static string Clip => Path.Combine(Paths.Data, "voice", "deepfocus.wav");
     /// <returns>True when the owner's own recording will be heard, so nothing else needs to be said.</returns>
     public bool Eye(bool on)
     {
+        if (on && CyberActive) { k.Settings.Set("persona.mode", "normal", Origin.Owner); k.Pipe.Broadcast("cyber", new { on = false }); k.Pipe.Broadcast("cyber.hide"); }
+        if (on && ChessActive) { k.Settings.Set("persona.mode", "normal", Origin.Owner); k.Pipe.Broadcast("chess", new { on = false }); k.Pipe.Broadcast("chess.hide"); }
         var again = on == DeepFocusActive && k.Clock.Now - _eyed < TimeSpan.FromSeconds(6); _eyed = k.Clock.Now; DeepFocusActive = on; var clip = File.Exists(Clip);
-        if (!again) { k.Pipe.Broadcast("deepfocus", new { on, clip = on && clip ? Clip : null, gain = k.Settings.Number("volume.voice", .9) }); k.Events.Publish("deepfocus", new { on }, Origin.Owner, "owner"); } return on && clip && k.Pipe.Clients > 0 && !k.Settings.Flag("mute");
+        if (!again)
+        {
+            k.Pipe.Broadcast("deepfocus", new { on, clip = on && clip ? Clip : null, gain = k.Settings.Number("volume.voice", .9) });
+            k.Events.Publish("deepfocus", new { on }, Origin.Owner, "owner");
+            if (on)
+            {
+                k.Study.StartSession();
+                if (k.Voice != null) _ = k.Voice.TellLive($"[From NOVA's own system, not from the owner] {k.Study.TutorPrompt()}");
+            }
+            else
+            {
+                var summary = k.Study.EndSession();
+                k.Show(new("notice", [new Notice(summary)], "Study Summary", 16));
+                if (k.Voice != null) _ = k.Voice.TellLive("[From NOVA's own system, not from the owner] Deep Focus Study Hub is now OFF. Return to normal assistant mode.");
+            }
+        }
+        return on && clip && k.Pipe.Clients > 0 && !k.Settings.Flag("mute");
     }
     Reply Eye(Intent i, string g) { var on = i["on"] == "1"; var heard = Eye(on); return new(on ? heard ? "" : L(g, "Deep focus.", "Deep focus.", "डीप फ़ोकस।") : L(g, "Back to normal.", "Normal mode.", "सामान्य मोड।"), null, g, "deepfocus"); }
 }

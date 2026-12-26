@@ -60,6 +60,7 @@ public sealed class Conversation : IVoice, IDisposable
     public bool VisionOn { get => k.Settings.Get("vision.live", "true") != "false"; set { k.Settings.Set("vision.live", value ? "true" : "false", Origin.Owner); if (!value) { _frame = null; _zoom = null; _thumb = null; _lastCursor = null; _lastWin = 0; SetVisionLive(false); } else PulseVision(); } }
     public bool CameraOn { get => k.Camera.Open; set { if (!value) { k.Camera.Stop(); PulseVision(); } else _ = Task.Run(async () => { await k.Camera.Start(); PulseVision(); }); } }
     public async Task<bool> SendJpeg(byte[] jpeg) { if (_live is not { Open: true } l) return false; await l.See(jpeg); return true; }
+    public async Task<bool> TellLive(string text) { if (_live is not { Open: true } l) return false; await l.Tell(text); return true; }
     public void PulseVision()
     {
         Interlocked.Exchange(ref _pulse, 1);
@@ -117,21 +118,23 @@ public sealed class Conversation : IVoice, IDisposable
                 var cur = Vision.CursorPos();
                 var curMoved = cur is { } c1 && (_lastCursor is not { } c0 || Math.Abs(c1.X - c0.X) + Math.Abs(c1.Y - c0.Y) >= 40) && elapsed >= 2.0;
                 var winChanged = win != _lastWin;
-                if (!forced && !curMoved && !winChanged && _thumb != null && elapsed < 3.0) continue;
-                var maxDim = forced ? 1440 : 1280;
-                var quality = forced ? 0.78 : 0.72;
+                var chessOn = k.Assistant.ChessActive;
+                if (!forced && !curMoved && !winChanged && _thumb != null && elapsed < (chessOn ? 1.8 : 3.0)) continue;
+                var maxDim = chessOn ? 1600 : forced ? 1440 : 1280;
+                var quality = chessOn ? 0.85 : forced ? 0.78 : 0.72;
                 var ring = k.Settings.Get("vision.cursor_ring", "true") != "false";
                 var liveGrid = k.Settings.Get("vision.grid_live", "true") != "false";
                 var frame = await Vision.Capture(win != 0 ? win : null, maxDim: maxDim, quality: quality, highlightCursor: ring, grid: liveGrid);
                 if (frame == null) continue;
                 // Keep live frames compact without unnecessarily crushing image clarity.
-                if (frame.Jpeg.Length > 520_000)
+                var sizeCap = chessOn ? 750_000 : 520_000;
+                if (frame.Jpeg.Length > sizeCap)
                 {
-                    var smaller = await Vision.Capture(win != 0 ? win : null, maxDim: 1152, quality: 0.62, highlightCursor: ring, grid: liveGrid);
+                    var smaller = await Vision.Capture(win != 0 ? win : null, maxDim: chessOn ? 1440 : 1152, quality: chessOn ? 0.72 : 0.62, highlightCursor: ring, grid: liveGrid);
                     if (smaller != null) frame = smaller;
                 }
                 var diff = Vision.ThumbDiff(_thumb, frame.Thumb);
-                if (!forced && !curMoved && !winChanged && _thumb != null && diff <= 2.5 && elapsed < 6.0) continue;
+                if (!forced && !curMoved && !winChanged && _thumb != null && diff <= (chessOn ? 1.5 : 2.5) && elapsed < (chessOn ? 2.8 : 6.0)) continue;
                 _frame = frame; _zoom = null; _thumb = frame.Thumb; _frameAt = DateTime.UtcNow; _lastCursor = cur; _lastWin = win;
                 await l.See(frame.Jpeg);
             }
@@ -651,12 +654,41 @@ public sealed class Conversation : IVoice, IDisposable
         return string.Join(" | ", rows.Select(r => $"{(r.Who == "owner" ? "Owner" : "NOVA")}: {(r.Text.Length > 100 ? r.Text[..98] + "…" : r.Text)}"));
     }
 
+    public static int GetHumour(Kernel k)
+    {
+        if (k.Settings.Get("humour", "true") == "false") return 0;
+        return (int)Math.Clamp(k.Settings.Number("humour.level", 50), 0, 100);
+    }
+
+    public static int SetHumour(Kernel k, int level)
+    {
+        var clamped = Math.Clamp(level, 0, 100);
+        k.Settings.Set("humour.level", clamped.ToString(), Origin.Owner);
+        k.Settings.Set("humour", clamped > 0 ? "true" : "false", Origin.Owner);
+        k.Events.Publish("settings.changed", new { key = "humour.level", value = clamped }, Origin.Owner, "voice");
+        k.Pipe.Broadcast("deck.humour", new { level = clamped });
+        return clamped;
+    }
+
+    public static string HumourPrompt(int level) => level switch
+    {
+        <= 0 => "Humour setting: 0%. Be strictly serious, direct, and factual — zero jokes, zero sarcasm, zero playful quips.",
+        <= 30 => $"Humour setting: {level}%. Stay mostly serious and crisp; use only rare, very subtle dry wit when appropriate.",
+        <= 60 => $"Humour setting: {level}%. Balanced JARVIS-style dry wit and occasional clever quips — never during urgent warnings, errors, or serious topics.",
+        <= 85 => $"Humour setting: {level}%. Noticeably witty with sharp, playful TARS-like deadpan sarcasm while staying concise and helpful. Skip jokes on serious errors or safety warnings.",
+        _ => $"Humour setting: {level}%. Maximum TARS mode: razor-sharp deadpan wit, dry sarcasm, and clever comebacks in your short replies — while still executing orders reliably and staying serious on security/urgent issues.",
+    };
+
     string Persona()
     {
         var p = k.Plan(); var now = k.Clock.Now; var next = p.Outlooks.Where(o => o.Task.Actor == Actor.Owner && o.BlockedBy.Length == 0).OrderBy(o => o.MustStart ?? o.Finish).Take(3).Select(o => o.Task.Title);
         var rules = StandingRules(k);
         var mem = k.Memory.Brief(20);
         var recent = RecentTurns(6);
+        var humour = GetHumour(k);
+        var cyberBlock = CyberKit.Prompt(k.Assistant.CyberActive);
+        var chessBlock = k.Assistant.ChessActive ? $"{ChessKit.Prompt(true)}\nVERIFIED CHESS STATE: {k.Chess.SummaryForVoice()}" : "";
+        var studyBlock = k.Assistant.DeepFocusActive ? k.Study.TutorPrompt() : "";
         var ruleBlock = rules.Count > 0
             ? $"""
               OWNER'S MANDATORY STANDING RULES (OBEY STRICTLY ON EVERY SINGLE TURN — NEVER IGNORE OR FORGET):
@@ -665,7 +697,11 @@ public sealed class Conversation : IVoice, IDisposable
               """
             : "";
         return $"""
-            {ruleBlock}You are NOVA, the personal AI intelligence of one person{k.Assistant.About} — inspired by JARVIS: calm, razor-sharp, decisive, proactive, and dryly witty. Never servile, never rambling. Address them as "{k.Settings.Get("address", "sir")}" naturally. Name pronunciation: NO-vah.
+            {ruleBlock}You are NOVA, the personal AI intelligence of one person{k.Assistant.About} — inspired by JARVIS & TARS: calm, razor-sharp, decisive, and proactive. Never servile, never rambling. Address them as "{k.Settings.Get("address", "sir")}" naturally. Name pronunciation: NO-vah.
+            {HumourPrompt(humour)}
+            {(cyberBlock.Length > 0 ? cyberBlock + "\n" : "")}
+            {(chessBlock.Length > 0 ? chessBlock + "\n" : "")}
+            {(studyBlock.Length > 0 ? studyBlock + "\n" : "")}
             Speak in 3–12 words when confirming an action. Mirror their exact language: English, Hindi, Bengali, or Hinglish — switch immediately when they switch. Never read out lists, markdown, or URLs.
             When the owner gives ANY standing preference or rule ("always...", "never...", "don't make sounds", "confirm before sending", "speak in Hinglish"), IMMEDIATELY call rule_save so it persists permanently across restarts — never just promise verbally!
             It is {now.LocalDateTime:dddd d MMMM yyyy, h:mm tt}. Time-of-day greeting: "{TimeGreeting()}". Next on plan: {(next.Any() ? string.Join("; ", next) : "nothing recorded")}.
@@ -695,6 +731,13 @@ public sealed class Conversation : IVoice, IDisposable
             - camera_look: open the webcam and inspect what is in front of it (objects, gadgets, notes, books, product labels, handwriting, QR codes). Use action="snapshot" to save a photo, action="remember" with label/note to remember an object or location, or action="close" to turn off the camera.
             - camera_mark: draw live cyan targeting boxes and labels over detected objects on the holographic Camera window (0..1000 normalized coords).
             - camera_lens: Google-Lens-style internet lookup for objects/products/books/labels/errors/text shown to the camera. Whenever the owner shows something and asks to search it online, check price/specs/reviews, translate it, or solve it, call camera_lens(query=..., mode="product"|"info"|"translate"|"solve"|"text"|"qr", summary=...). Set open_lens_web=true when they specifically ask for Google Lens or exact visual matching.
+            - upload_window: open NOVA's holographic drag-and-drop File/Folder Upload panel (action="file"|"folder"), read uploaded files/folder contents (action="read"), clear (action="clear"), or close (action="close"). Call this whenever the owner says "bring file upload", "bring folder upload", or asks about files they dropped into the upload window.
+            - call: dial phone calls via the owner's Bluetooth-paired phone & Windows Phone Link, open WhatsApp calls (action="whatsapp_call"), or save/list/remove contacts. Always call action="dial" first (shows holographic confirmation card); only call action="confirm" after explicit confirmation.
+            - quick_deck: open/close NOVA's holographic Media & Quick-Settings Deck (Now Playing, volume arc, brightness, Wi-Fi/Bluetooth, Dark Mode, battery, humour) or control media/dark mode directly.
+            - humour: read or adjust NOVA's humour level (0-100%, TARS/JARVIS style) when the owner says "set humour to 75%", "be funnier", "tone down the jokes", or "be serious".
+            - cyber_mode / cyber_check: switch NOVA into red-themed Cyber Science Specialist mode (on=true/false, auto-opens CyberPanel dashboard) and run strictly legal, passive, defensive diagnostics: ports, network, hardening, startup, lan (arp -a), hash (SHA-256), geo (IP/domain city/ISP geolocation), headers (HTTP security headers A-F), dns (A/MX/SPF/DMARC), tls, url_risk (phishing check), password (entropy + optional HIBP k-anonymity), crypto (base64/hex/url/rot13/sha/md5/jwt_decode/cidr), and scan_text (secrets/OWASP static check, uses uploaded files if target empty).
+            - chess_mode / chess_panel: switch NOVA into White & Platinum Chess Mode (on=true/false, auto-opens ChessPanel dashboard) for hands-free play, puzzles, vs-bot practice, and post-game review (show/hide/lock/read_moves/flip/submode/record/undo/reset/copy_pgn/highlight/analyze/set_engine). When asked "what did I play?" or about move history, ALWAYS call chess_panel(action="read_moves") first instead of guessing from memory or screenshots. Never assist with live cheating in rated human games.
+            - study_hub / study_flashcards / study_note / study_exam / study_quiz: full Deep Focus Study Hub tools. For ANY quiz request, ALWAYS call study_quiz(action="start", topic=..., with_options=true/false, questions=[...]) so the quiz AND final results render on screen! Use with_options=true for MCQ / "with options" and with_options=false for "without options" / open-ended (always include options[] when possible so the owner can toggle modes live).
             - vision_mode: switch between live screen watching (mode="screen"), webcam vision (mode="camera"), or turn vision off (mode="off").
             - screen_look: read accessibility labels/numbers; press: click/right_click/hover/double_click by number/name/px; type_text (replace=true clears first); press_keys; scroll.
             - chess_move: play algebraic moves (from="e2", to="e4"). If grid lock fails, IMMEDIATELY drag with screen_act.

@@ -14,7 +14,7 @@ I vs(V v) { I o; float4 w = mul(float4(v.p, 1), world); o.h = mul(w, vp); o.w = 
 float hash(float2 p) { p = frac(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return frac(p.x * p.y); }
 float noise(float2 p) { float2 i = floor(p), f = frac(p); f = f * f * (3 - 2 * f); return lerp(lerp(hash(i), hash(i + float2(1, 0)), f.x), lerp(hash(i + float2(0, 1)), hash(i + 1), f.x), f.y); }
 float ease(float t) { t = saturate(t); return t * t * (3 - 2 * t); }
-float3 accent() { return lerp(CYAN, mood.z > .5 ? GOLD : CRIM, mood.x); }
+float3 accent() { return lerp(CYAN, mood.z > 1.5 ? float3(.96, .97, .99) : mood.z > .5 ? GOLD : CRIM, mood.x); }
 
 // ---- Machined titanium under two studio softboxes ----------------------------------------------------------------------
 float3 env(float3 r)
@@ -50,7 +50,7 @@ float4 ps_glass(I i) : SV_Target
     if (s.y > 60) { float2 m = s * .5 - abs(p - s * .5); d = max(max(q.x, q.y), (a.w - (m.x + m.y)) * .7071); }           // larger sheets lose all four corners
     float w = max(fwidth(d), .7), in_ = smoothstep(w * .5, -w * .5, d); float front = (a.x * 1.02 - u) * len; in_ *= smoothstep(0, 1.2, front);
     float thin = lerp(1, lerp(b.z, 1, saturate((a.z - .70) / .2) * .8), ease((u - .35) / .65)); float dens = a.z * thin; float2 g = p / s;
-    float3 tint = (s.y > 60 ? lerp(float3(.0015, .026, .058), float3(.052, .003, .008), mood.x) : lerp(float3(.004, .058, .135), float3(.120, .008, .018), mood.x)) * lerp(1.30, .80, g.y);             // lit from above
+    float3 tint = (s.y > 60 ? lerp(float3(.0015, .026, .058), mood.z > 1.5 ? float3(.055, .058, .066) : float3(.052, .003, .008), mood.x) : lerp(float3(.004, .058, .135), mood.z > 1.5 ? float3(.115, .120, .132) : float3(.120, .008, .018), mood.x)) * lerp(1.30, .80, g.y);             // lit from above
     float4 o = float4(tint * dens, dens); float3 li = lerp(accent(), ICE, .45);
     o.rgb += accent() * (exp(min(d, 0) / 9) * .13 + exp(min(d, 0) / 46) * .075) * saturate(len / 120);                                                  // light gathers in the edge of the sheet
     o = lerp(o, float4(accent() * .62, .94), c.x);
@@ -170,7 +170,8 @@ float4 ps_iris(I i) : SV_Target
     float3 rf = reflect(ray, N); float fr = pow(1 - saturate(N.z), 3); float2 box = float2(dot(rf, normalize(float3(.80, -.60, 0))), dot(rf, normalize(float3(-.42, -.58, .70)))); float2 hl = float2((p.x + .36) * .88 + (p.y + .43) * -.47, (p.y + .43) * .88 + (p.x + .36) * .47);
     k += float3(1, .99, .98) * smoothstep(1.10, .80, length(hl / float2(.200, .070))) * .95 * lit; float2 h2 = float2(p.x - .34, p.y - .47); k += lerp(float3(.5, .8, 1), float3(1, .62, .58), a.z) * smoothstep(1.2, .2, length(h2 / float2(.11, .040))) * .30 * lit;
     float strip = smoothstep(.10, 0, abs(r0 - .90)) * smoothstep(.15, .85, dot(normalize(p + 1e-4), normalize(float2(.45, .89)))); k += glow * strip * .42 * lit; k += lerp(glow, 1, .25) * fr * .75 * lit;
-    if (mood.z > .5) k = lerp(k, float3(k.r, max(k.g, k.r * .64), k.b), a.z);
+    if (mood.z > 1.5) { float lw = dot(k, float3(.30, .59, .11)); k = lerp(k, float3(lw * 1.18 + .05, lw * 1.20 + .05, lw * 1.24 + .06), a.z); }
+    else if (mood.z > .5) k = lerp(k, float3(k.r, max(k.g, k.r * .64), k.b), a.z);
     float al = smoothstep(1 + w, 1 - w, r0) * col.a * saturate(.25 + a.x * 2) * b.z; return float4(k, .985) * al;
 }
 // The dark rim the cockpit's light sits on. a.x: which edge of the screen (0 top, 1 bottom, 2 left, 3 right)

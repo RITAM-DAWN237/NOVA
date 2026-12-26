@@ -48,6 +48,69 @@ public sealed class Host : IDisposable
         // The owner clicked a tab or a card in the explainer, or closed it.
         k.On("guide", a => { if (a.Bool("closed") == true) { k.Voice?.Pause(); k.Explainer.Closed(); } else if (k.Explainer.Now != null) { var at = ((int)(a.Num("tab") ?? 0), (int)(a.Num("card") ?? 0)); if (k.Voice != null) _ = k.Voice.Tour(at, "en"); else k.Explainer.Point(at.Item1, at.Item2); } return Done; });
         k.On("deepfocus", a => { k.Assistant.Eye(a.Bool("on") != false); return Done; });
+        k.On("cyber", a => { k.Assistant.SetCyber(a.Bool("on") != false); return Done; });
+        k.On("cyber.show", _ => { k.Pipe.Broadcast("cyber.show", CyberKit.DashboardPayload()); return Done; });
+        k.On("cyber.run", async a =>
+        {
+            var op = (a.Str("op") ?? "ports").ToLowerInvariant();
+            var res = op switch
+            {
+                "geo" => await CyberKit.IpGeo(c: _stop.Token),
+                "ports" => CyberKit.ListeningPorts(),
+                "lan" => CyberKit.LanDevices(),
+                "hardening" => CyberKit.HardeningAudit(),
+                "network" => CyberKit.NetworkSummary(),
+                "startup" => CyberKit.StartupAudit(),
+                _ => $"Unknown diagnostic “{op}”.",
+            };
+            var payload = CyberKit.DashboardPayload();
+            k.Pipe.Broadcast("cyber.state", payload);
+            return new { ok = true, text = res, state = payload };
+        });
+        k.On("cyber.copy", a => { if (a.Str("text") is { Length: > 0 } t) SystemKit.ClipboardSet(t); return Done; });
+        k.On("cyber.exit", _ => { k.Assistant.SetCyber(false); return Done; });
+        k.On("chess", a => { k.Assistant.SetChess(a.Bool("on") != false); return Done; });
+        k.On("chess.show", _ => { k.Pipe.Broadcast("chess.show", k.Chess.DashboardPayload()); return Done; });
+        k.On("chess.submode", a => { k.Chess.SetSubMode(a.Str("mode") ?? "play"); return Done; });
+        k.On("chess.flip", _ => { k.Chess.FlipSide(); return Done; });
+        k.On("chess.lock", async _ =>
+        {
+            var fw = Desk.Working();
+            if (fw == null) { k.Chess.SetBoard(null); return new { ok = false, message = "No window is open." }; }
+            var board = await k.Hands.FindBoard(fw.Handle, c: _stop.Token);
+            k.Chess.SetBoard(board);
+            var live = await k.Hands.ReadMoveList(fw.Handle, board, _stop.Token);
+            if (live.Count > 0) k.Chess.SyncMoves(live);
+            return new { ok = board != null, state = k.Chess.DashboardPayload() };
+        });
+        k.On("chess.undo", _ => { k.Chess.UndoMove(); return Done; });
+        k.On("chess.reset", _ => { k.Chess.ResetGame(); return Done; });
+        k.On("chess.copy_pgn", _ => { SystemKit.ClipboardSet(k.Chess.BuildPgn()); k.Chess.SetNote("PGN copied to clipboard."); return Done; });
+        k.On("chess.analyze", async a =>
+        {
+            var msg = await k.Chess.Analyze(a.Str("fen"), (int)(a.Num("depth") ?? 14), _stop.Token);
+            return new { ok = k.Chess.EngineAvailable, message = msg, state = k.Chess.DashboardPayload() };
+        });
+        k.On("chess.exit", _ => { k.Assistant.SetChess(false); return Done; });
+        k.On("study.status", _ => Task.FromResult<object?>(k.Study.HubPayload()));
+        k.On("study.pomo", a => { var mins = (int)(a.Num("minutes") ?? 25); var ph = a.Str("phase") ?? "focus"; return Task.FromResult<object?>(new { ok = true, message = k.Study.StartPomodoro(mins, ph) }); });
+        k.On("study.guard", a => Task.FromResult<object?>(new { on = k.Study.ToggleGuard(a.Bool("on")) }));
+        k.On("study.flashcards", _ => { k.Study.BroadcastFlashcards(open: true); return Done; });
+        k.On("study.fc.flip", _ => { k.Study.FlipCard(); return Done; });
+        k.On("study.fc.step", a => { k.Study.StepCard((int)(a.Num("delta") ?? 1)); return Done; });
+        k.On("study.fc.grade", a => { k.Study.GradeCard(a.Bool("got") == true); return Done; });
+        k.On("study.note.pin", a => { k.Study.PinNote(a.Str("title") ?? "Study Note", a.Str("body") ?? "Say: “Pin a note with ...”"); return Done; });
+        k.On("study.note.copy", a => { if (a.Str("body") is { Length: > 0 } b) SystemKit.ClipboardSet(b); return Done; });
+        k.On("study.note.close", _ => { k.Study.ClearNote(); return Done; });
+        k.On("study.upload", _ => { k.Pipe.Broadcast("upload.show", new { mode = "file" }); return Done; });
+        k.On("study.exit", _ => { k.Assistant.Eye(false); return Done; });
+        k.On("quiz.show", _ => { k.Study.BroadcastQuiz(open: true); return Done; });
+        k.On("quiz.answer", a => { k.Study.AnswerQuiz(a.Str("choice") ?? "", a.Bool("correct")); return Done; });
+        k.On("quiz.reveal", _ => { k.Study.RevealQuiz(); return Done; });
+        k.On("quiz.next", _ => { k.Study.NextQuiz(); return Done; });
+        k.On("quiz.retry", _ => { k.Study.RetryQuiz(); return Done; });
+        k.On("quiz.toggle", _ => { k.Study.ToggleQuizOptions(); return Done; });
+        k.On("quiz.close", _ => { k.Study.CloseQuiz(); return Done; });
         k.Terminate = Terminate;
         k.On("stop", _ => { Emergency("a command"); return Done; }); k.On("resume", _ => { k.Guardian.Resume(Origin.Owner); return Done; });
         k.On("terminate", _ => { Terminate(); return Done; });
@@ -111,6 +174,104 @@ public sealed class Host : IDisposable
             if (txt.Length > 0) SystemKit.ClipboardSet(txt);
             return Done;
         });
+        k.On("upload.status", _ => Task.FromResult<object?>(k.Uploads.StatusPayload()));
+        k.On("upload.open", a => { k.Pipe.Broadcast("upload.show", new { mode = a.Str("mode") ?? "file" }); return Done; });
+        k.On("upload.load", a =>
+        {
+            var paths = a.TryGetProperty("paths", out var arr) && arr.ValueKind == JsonValueKind.Array
+                ? arr.EnumerateArray().Select(x => x.GetString() ?? "").Where(s => s.Length > 0).ToArray()
+                : [];
+            return Task.FromResult<object?>(k.Uploads.Load(paths, a.Str("mode")));
+        });
+        k.On("upload.clear", _ => Task.FromResult<object?>(k.Uploads.Clear()));
+        k.On("call.contacts", _ => Task.FromResult<object?>(CallKit.ListContacts(k)));
+        k.On("call.open_app", _ => { var (ok, msg) = CallKit.OpenPhoneLink(); return Task.FromResult<object?>(new { ok, message = msg }); });
+        k.On("call.cancel", _ => { k.PendingCall = null; k.Pipe.Broadcast("call.hide"); return Done; });
+        k.On("call.confirm", _ =>
+        {
+            var pc = k.PendingCall;
+            if (pc == null || (DateTime.UtcNow - pc.Value.At).TotalSeconds > 120)
+                return Task.FromResult<object?>(new { ok = false, message = "No pending call. Ask NOVA who to call first." });
+            k.PendingCall = null;
+            var (ok, msg) = CallKit.Dial(pc.Value.Number);
+            k.Pipe.Broadcast("call.state", new { contact = pc.Value.Name, number = CallKit.FormatDisplay(pc.Value.Number), state = ok ? "dialing" : "error", status = ok ? "Dialing via Bluetooth / Phone Link — speak on your PC mic." : msg });
+            return Task.FromResult<object?>(new { ok, message = msg });
+        });
+        k.On("call.whatsapp", a =>
+        {
+            var raw = a.Str("number") ?? k.PendingCall?.Number ?? "";
+            var (ok, msg) = CallKit.OpenWhatsApp(raw);
+            if (ok) k.PendingCall = null;
+            return Task.FromResult<object?>(new { ok, message = msg });
+        });
+        k.On("deck.status", async a => await DeckKit.Snapshot(a.Bool("refresh") == true, Voice.Conversation.GetHumour(k), k.Assistant.CyberActive));
+        k.On("deck.media", async a =>
+        {
+            await DeckKit.MediaControl(a.Str("op") ?? "toggle");
+            await Task.Delay(120);
+            var snap = await DeckKit.Snapshot(humour: Voice.Conversation.GetHumour(k), cyber: k.Assistant.CyberActive);
+            k.Pipe.Broadcast("deck.state", snap);
+            return snap;
+        });
+        k.On("deck.vol", async a =>
+        {
+            var (cur, muted) = Sound.Read();
+            var op = a.Str("op") ?? "up";
+            if (op == "mute") Sound.Set(mute: !muted);
+            else if (op == "up") Sound.Set(level: Math.Min(100, cur + 8));
+            else if (op == "down") Sound.Set(level: Math.Max(0, cur - 8));
+            else if (a.Num("level") is { } lv) Sound.Set(level: (int)Math.Clamp(lv, 0, 100));
+            var snap = await DeckKit.Snapshot(humour: Voice.Conversation.GetHumour(k), cyber: k.Assistant.CyberActive);
+            k.Pipe.Broadcast("deck.state", snap);
+            return snap;
+        });
+        k.On("deck.bright", async a =>
+        {
+            var delta = (int)Math.Clamp(a.Num("delta") ?? 10, -50, 50);
+            DeckKit.StepBrightness(delta);
+            var snap = await DeckKit.Snapshot(humour: Voice.Conversation.GetHumour(k), cyber: k.Assistant.CyberActive);
+            k.Pipe.Broadcast("deck.state", snap);
+            return snap;
+        });
+        k.On("deck.dark", async a =>
+        {
+            var want = a.Bool("on") ?? !DeckKit.DarkModeGet();
+            DeckKit.DarkModeSet(want);
+            var snap = await DeckKit.Snapshot(humour: Voice.Conversation.GetHumour(k), cyber: k.Assistant.CyberActive);
+            k.Pipe.Broadcast("deck.state", snap);
+            return snap;
+        });
+        k.On("deck.humour", async a =>
+        {
+            var cur = Voice.Conversation.GetHumour(k);
+            var target = a.Num("level") is { } lv ? (int)lv : cur + (int)(a.Num("delta") ?? 0);
+            var now = Voice.Conversation.SetHumour(k, target);
+            if (k.Voice != null) _ = k.Voice.TellLive($"[From NOVA's own system, not from the owner] {Voice.Conversation.HumourPrompt(now)}");
+            var snap = await DeckKit.Snapshot(humour: now, cyber: k.Assistant.CyberActive);
+            k.Pipe.Broadcast("deck.state", snap);
+            return snap;
+        });
+        k.On("deck.open", a =>
+        {
+            var (ok, msg) = DeckKit.OpenSetting(a.Str("page") ?? "");
+            return Task.FromResult<object?>(new { ok, message = msg });
+        });
+        k.On("upload.ask", async a =>
+        {
+            if (!k.Uploads.HasItems) return new { ok = false, message = "Drop a file or folder first." };
+            var action = a.Str("action") ?? "summarize";
+            var prompt = k.Uploads.BuildPrompt(action);
+            if (k.Voice != null)
+            {
+                foreach (var img in k.Uploads.Images)
+                    await k.Voice.SendJpeg(img);
+                if (await k.Voice.TellLive(prompt))
+                    return new { ok = true, live = true };
+            }
+            var reply = await k.Assistant.Ask(prompt, "typed", true);
+            if (reply.Text.Length > 0) k.Show(new("answer", [new Headline("Upload " + action), new Notice(reply.Text)], "Uploaded files", 45));
+            return new { ok = true, live = false, text = reply.Text };
+        });
         k.On("timers", _ => Task.FromResult<object?>(k.Reminders.ActiveTimers()));
         k.On("timer.cancel", a => { if (a.Str("id") is { Length: > 0 } id) k.Reminders.Cancel(id); return Done; });
         k.On("timer.extend", a => { if (a.Str("id") is { Length: > 0 } id) k.Reminders.Extend(id, TimeSpan.FromSeconds(Math.Clamp(a.Num("seconds") ?? 60, 5, 86400))); return Done; });
@@ -161,7 +322,7 @@ public sealed class Host : IDisposable
         if (a.Str("role") == "shell") { Desk.Own.Add((uint)a.Num("pid")!); _hidden = false; }
         if (a.Str("role") == "shell") Setup(); var animate = k.Settings.Get("startup.sequence", "full"); var quiet = k.Attention.Mode(k.Presence).Mode is not (Quiet.None or Quiet.Break);
         var wake = a.Bool("first") == true && animate != "off" && !quiet && !_greeted; if (a.Bool("first") == true && !wake && a.Str("role") == "shell") _ = Task.Delay(900).ContinueWith(_ => Greet());
-        return Task.FromResult<object?>(new { still = k.Settings.Flag("motion.reduced"), eye = "original", volume = new { @interface = k.Settings.Number("volume.interface", .7), startup = k.Settings.Number("volume.startup", .8) }, mute = k.Settings.Flag("mute"), wake, deepfocus = k.Assistant.DeepFocusActive });
+        return Task.FromResult<object?>(new { still = k.Settings.Flag("motion.reduced"), eye = "original", volume = new { @interface = k.Settings.Number("volume.interface", .7), startup = k.Settings.Number("volume.startup", .8) }, mute = k.Settings.Flag("mute"), wake, deepfocus = k.Assistant.DeepFocusActive, cyber = k.Assistant.CyberActive, chess = k.Assistant.ChessActive });
     }
 
     /// <summary>The first time, when nothing can think or speak yet, the settings window opens on its first page. Never again once it was shown.</summary>
@@ -218,8 +379,28 @@ public sealed class Host : IDisposable
         var heavy = mode is Quiet.Gaming or Quiet.Recording ? k.Attention.Mode(p).Why ?? "you asked for quiet" : p.RenderingNow && k.Settings.Flag("yield.render") ? "a render is running" : null;
         if (heavy != k.Local.Suspended) { k.Local.Suspend(heavy); k.Events.Publish("model.yielded", new { on = heavy != null, why = heavy }); }
         var hide = mode is Quiet.Recording or Quiet.Privacy; if (hide != _hidden) { _hidden = hide; k.Pipe.Broadcast("hide", new { on = hide }); }
+        if (k.Assistant.DeepFocusActive && Desk.Working() is { Title.Length: > 0 } fw && k.Study.CheckDistraction(fw.Title, Desk.Name(fw)) is { } nudge)
+        {
+            k.Sound("reveal");
+            k.Show(new("notice", [new Notice(nudge, "warn")], "Focus Guard", 10));
+        }
+        if (k.Assistant.ChessActive && Desk.Working() is { Title.Length: > 0 } cw && System.Text.RegularExpressions.Regex.IsMatch(cw.Title, @"chess|lichess", System.Text.RegularExpressions.RegexOptions.IgnoreCase) && Interlocked.CompareExchange(ref _chessSyncing, 1, 0) == 0)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var live = await k.Hands.ReadMoveList(cw.Handle, k.Chess.LockedBoard, _stop.Token);
+                    if (live.Count > 0) k.Chess.SyncMoves(live);
+                }
+                catch { }
+                finally { Volatile.Write(ref _chessSyncing, 0); }
+            });
+        }
         k.Local.Trim(TimeSpan.FromMinutes(Profile.Release(k.Settings))); return Task.CompletedTask;
     }
+
+    int _chessSyncing;
 
     /// <summary>Once in a while: is anything going wrong, is it time for something, is the owner drifting?</summary>
     async Task Think()

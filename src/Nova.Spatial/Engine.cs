@@ -32,7 +32,7 @@ public sealed unsafe class Engine : IDisposable
     readonly Mesh _quad; readonly Dictionary<string, Mesh> _mesh = []; Fx _last = (Fx)(-1);
     /// <summary>NOVA's original golden geometric deep-focus core.</summary>
     public bool Original = true;
-    public float Time, Crimson, Sweep = 9, Bloom = .85f; public readonly float[] Levels = new float[96]; public Matrix4x4 World = Matrix4x4.Identity; public float Alpha = 1;
+    public float Time, Crimson, Sweep = 9, Bloom = .85f; public bool Cyber, Chess; public readonly float[] Levels = new float[96]; public Matrix4x4 World = Matrix4x4.Identity; public float Alpha = 1;
 
     public Engine(int w, int h)
     {
@@ -73,7 +73,7 @@ public sealed unsafe class Engine : IDisposable
     {
         float cx = W * .5f, cy = H * .5f; const float z0 = 1300, sc = 6.2e-4f;
         // Pixels at z = 0 map to themselves; w grows with depth, which is all perspective is.
-        var vp = new Matrix4x4(1 / cx, 0, 0, 0, 0, -1 / cy, 0, 0, 0, 0, sc, 1 / Eye, -1, 1, sc * z0, 1); var k = new FrameK { Vp = vp, Scr = new(W, H, Time, 1), Mood = new(Crimson, Sweep, Original ? 1 : 0, Eye) };
+        var vp = new Matrix4x4(1 / cx, 0, 0, 0, 0, -1 / cy, 0, 0, 0, 0, sc, 1 / Eye, -1, 1, sc * z0, 1); var k = new FrameK { Vp = vp, Scr = new(W, H, Time, 1), Mood = new(Crimson, Sweep, Chess ? 2 : Original && !Cyber ? 1 : 0, Eye) };
         _c.UpdateSubresource(in k, _fk); fixed (float* l = Levels) _c.UpdateSubresource(_hk, 0, null, (nint)l, 0, 0);
         _c.ClearRenderTargetView(_msv, new Color4(0, 0, 0, 0)); Layer(); _c.OMSetRenderTargets(_msv, _z); _c.RSSetViewport(0, 0, W, H); _c.RSSetState(_rs); _c.IASetPrimitiveTopology(PrimitiveTopology.TriangleList); _c.IASetInputLayout(_il);
         _c.VSSetShader(_vs); _c.VSSetConstantBuffer(0, _fk); _c.VSSetConstantBuffer(1, _ok); _c.PSSetConstantBuffer(0, _fk); _c.PSSetConstantBuffer(1, _ok); _c.PSSetConstantBuffer(2, _hk); _c.PSSetSampler(0, _lin); _last = (Fx)(-1); World = Matrix4x4.Identity; Alpha = 1;
@@ -83,7 +83,7 @@ public sealed unsafe class Engine : IDisposable
 
     public void Put(Fx fx, Mesh m, Matrix4x4 local, Vector4 col, Vector4 a = default, Vector4 b = default, Vector4 c = default, ID3D11ShaderResourceView? tex = null)
     {
-        col.W *= Alpha; if (col.W <= .002f) return; if (Original && fx != Fx.Iris && col.X > col.Z) col.Y += (Math.Max(col.Y, col.X * .64f) - col.Y) * Mo.Sat(Crimson); var o = new ObjK { World = local * World, Col = col, A = a, B = b, C = c }; _c.UpdateSubresource(in o, _ok);
+        col.W *= Alpha; if (col.W <= .002f) return; if (Original && !Cyber && !Chess && fx != Fx.Iris && col.X > col.Z) col.Y += (Math.Max(col.Y, col.X * .64f) - col.Y) * Mo.Sat(Crimson); var o = new ObjK { World = local * World, Col = col, A = a, B = b, C = c }; _c.UpdateSubresource(in o, _ok);
         if (fx != _last) { _c.PSSetShader(_ps[(int)fx]); _c.OMSetBlendState(fx is Fx.Glow or Fx.Flare ? _add : _over); _c.OMSetDepthStencilState(fx == Fx.Metal ? _solid : _behind); _last = fx; }
         if (tex != null) _c.PSSetShaderResource(0, tex); _c.IASetVertexBuffer(0, m.Buffer, (uint)sizeof(Vtx)); _c.Draw((uint)m.Count, 0);
     }

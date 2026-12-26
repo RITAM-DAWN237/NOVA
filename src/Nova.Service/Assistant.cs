@@ -128,6 +128,134 @@ public sealed partial class Assistant(Kernel k)
         if (await Everyday(i, text, c) is { } everyday) return everyday;
         switch (i.Name)
         {
+            case "phone.link":
+                var (plOk, plMsg) = CallKit.OpenPhoneLink();
+                return Say(plMsg, plOk ? "Phone Link khol diya." : plMsg, plOk ? "फ़ोन लिंक खोल दिया है।" : plMsg);
+            case "deck.open":
+                var snap = await DeckKit.Snapshot(refreshBrightness: true, humour: Voice.Conversation.GetHumour(k), cyber: CyberActive);
+                k.Pipe.Broadcast("deck.show", snap);
+                return Say("Media and quick settings deck is open.", "Media aur quick settings deck khol diya.", "मीडिया और क्विक सेटिंग्स डेक खोल दिया है।");
+            case "dark.mode":
+            {
+                var targetDark = i["toggle"] != null ? !DeckKit.DarkModeGet() : i["off"] == null;
+                var (dmOk, dmNow) = DeckKit.DarkModeSet(targetDark);
+                var ds = await DeckKit.Snapshot(humour: Voice.Conversation.GetHumour(k), cyber: CyberActive);
+                k.Pipe.Broadcast("deck.state", ds);
+                return Say(dmOk ? $"Switched Windows to {(dmNow ? "dark" : "light")} mode." : "Couldn't change the theme.", dmNow ? "Dark mode on kar diya." : "Light mode on kar diya.", dmNow ? "डार्क मोड चालू कर दिया है।" : "लाइट मोड चालू कर दिया है।");
+            }
+            case "cyber.hub":
+                k.Pipe.Broadcast("cyber.show", CyberKit.DashboardPayload());
+                return Say("Cyber Mode panel is open.", "Cyber panel khol diya.", "साइबर पैनल खोल दिया है।");
+            case "cyber.geo":
+            {
+                var geoRes = await CyberKit.IpGeo(c: c);
+                k.Pipe.Broadcast("cyber.state", CyberKit.DashboardPayload());
+                return Say(geoRes, geoRes, geoRes, new("answer", [new Headline("Public IP & Location"), new Notice(geoRes)], "Cyber Ops", 22));
+            }
+            case "cyber.lan":
+            {
+                var lanRes = CyberKit.LanDevices();
+                k.Pipe.Broadcast("cyber.state", CyberKit.DashboardPayload());
+                return Say(lanRes, lanRes, lanRes, new("answer", [new Headline("LAN / Wi-Fi Devices"), new Notice(lanRes)], "Cyber Ops", 22));
+            }
+            case "cyber.mode":
+            {
+                var on = i["off"] == null;
+                SetCyber(on);
+                var ds = await DeckKit.Snapshot(humour: Voice.Conversation.GetHumour(k), cyber: on);
+                k.Pipe.Broadcast("deck.state", ds);
+                return Say(on ? "Cyber mode engaged. Ready for defensive security and systems work." : "Back to normal mode.", on ? "Cyber mode on kar diya." : "Normal mode wapas aa gaya.", on ? "साइबर मोड चालू कर दिया है।" : "सामान्य मोड वापस आ गया है।");
+            }
+            case "chess.hub":
+                k.Pipe.Broadcast("chess.show", k.Chess.DashboardPayload());
+                return Say("Chess panel is open.", "Chess panel khol diya.", "शतरंज पैनल खोल दिया है।");
+            case "chess.flip":
+                k.Chess.FlipSide();
+                return Say($"Board flipped — {(k.Chess.WhiteAtBottom ? "White" : "Black")} at bottom.", "Board flip kar diya.", "बोर्ड पलट दिया।");
+            case "chess.lock":
+            {
+                var fw = Desk.Working();
+                var b = fw != null ? await k.Hands.FindBoard(fw.Handle, c: c) : null;
+                k.Chess.SetBoard(b);
+                return b != null
+                    ? Say($"Board locked, {(b.WhiteAtBottom ? "White" : "Black")} at bottom.", "Board lock ho gaya.", "बोर्ड लॉक हो गया।")
+                    : Say("I couldn't find an 8 by 8 chessboard on screen.", "Chessboard nahi mila.", "स्क्रीन पर शतरंज बोर्ड नहीं मिला।");
+            }
+            case "chess.pgn":
+                SystemKit.ClipboardSet(k.Chess.BuildPgn());
+                k.Chess.SetNote("PGN copied to clipboard.");
+                return Say("PGN copied to clipboard.", "PGN copy kar diya.", "PGN कॉपी कर दिया।");
+            case "chess.mode":
+            {
+                var on = i["off"] == null;
+                SetChess(on);
+                return Say(on ? "Chess mode engaged. Ready for hands-free play, puzzles, and analysis." : "Back to normal mode.", on ? "Chess mode on kar diya." : "Normal mode wapas aa gaya.", on ? "चेस मोड चालू कर दिया है।" : "सामान्य मोड वापस आ गया है।");
+            }
+            case "study.hub":
+                k.Study.BroadcastHub(open: true);
+                return Say("Study Hub is open.", "Study Hub khol diya.", "स्टडी हब खोल दिया है।");
+            case "study.pomo":
+            {
+                var isBreak = i["break"] != null;
+                var mins = int.TryParse(i["mins"], out var pm) ? pm : (isBreak ? 5 : 25);
+                var msg = k.Study.StartPomodoro(mins, isBreak ? "break" : "focus", lang: g);
+                return Say(msg, isBreak ? $"{mins} minute ka break timer laga diya." : $"{mins} minute ka focus timer shuru.", isBreak ? $"{mins} मिनट का ब्रेक टाइमर लगा दिया है।" : $"{mins} मिनट का फ़ोकस टाइमर शुरू।");
+            }
+            case "study.flashcards":
+                if (i["flip"] != null) { k.Study.FlipCard(); return Say("Flipped.", "Palat diya.", "पलट दिया।"); }
+                k.Study.BroadcastFlashcards(open: true);
+                return Say("Flashcards are open.", "Flashcards khol diye.", "फ़्लैशकार्ड खोल दिए हैं।");
+            case "study.guard":
+            {
+                bool? want = i["on"] != null ? true : i["off"] != null ? false : null;
+                var nowGuard = k.Study.ToggleGuard(want);
+                return Say($"Focus Guard is {(nowGuard ? "on" : "off")}.", $"Focus Guard {(nowGuard ? "on" : "off")} hai.", $"फ़ोकस गार्ड {(nowGuard ? "चालू" : "बंद")} है।");
+            }
+            case "study.note.close":
+                k.Study.ClearNote();
+                return Say("Study note unpinned.", "Note hata diya.", "नोट हटा दिया।");
+            case "study.quiz":
+                if (i["close"] != null) { k.Study.CloseQuiz(); return Say("Quiz closed.", "Quiz band kar diya.", "क्विज़ बंद कर दिया।"); }
+                k.Study.BroadcastQuiz(open: true);
+                return Say("Quiz panel is open.", "Quiz panel khol diya.", "क्विज़ पैनल खोल दिया।");
+            case "humour":
+            {
+                var cur = Voice.Conversation.GetHumour(k);
+                if (i["val"] == null && i["dir"] == null)
+                    return Say($"Humour level is at {cur} percent.", $"Humour level {cur} percent hai.", $"ह्यूमर लेवल {cur} प्रतिशत है।");
+                int target = i["val"] != null && int.TryParse(i["val"], out var parsed)
+                    ? parsed
+                    : cur + (i["dir"] == "down" ? -1 : 1) * (int.TryParse(i["by"], out var by) ? by : 15);
+                var level = Voice.Conversation.SetHumour(k, target);
+                if (k.Voice != null) _ = k.Voice.TellLive($"[From NOVA's own system, not from the owner] {Voice.Conversation.HumourPrompt(level)}");
+                var quip = level == 0 ? "Humour set to 0 percent. Strictly business."
+                    : level >= 90 ? $"Humour set to {level} percent. Brace yourself, sir."
+                    : level >= 70 ? $"Humour set to {level} percent. Let's have some fun."
+                    : $"Humour set to {level} percent.";
+                return Say(quip, $"Humour {level} percent par set kar diya.", $"ह्यूमर {level} प्रतिशत पर सेट कर दिया है।");
+            }
+            case "call":
+            {
+                var who = (i["who"] ?? "").Trim();
+                var rawNum = CallKit.CleanNumber(who);
+                var contact = rawNum == null ? CallKit.FindContact(k, who) : null;
+                var num = rawNum ?? contact?.Number;
+                var label = contact?.Name ?? (rawNum != null ? "Direct Dial" : who);
+                if (num == null)
+                {
+                    k.PendingCall = null;
+                    k.Pipe.Broadcast("call.show", new { contact = label, number = "", state = "missing", status = $"No saved number for “{who}”. Say “save {who}'s number as +91...” or open Phone Link." });
+                    return Say($"I don't have a saved number for {who}. Tell me their number to save, or open Phone Link.", $"{who} ka number saved nahi hai. Number bataiye ya Phone Link kholiye.", $"{who} का नंबर सेव नहीं है। नंबर बताइए या फ़ोन लिंक खोलिए।");
+                }
+                k.PendingCall = (label, num, DateTime.UtcNow);
+                var shown = CallKit.FormatDisplay(num);
+                k.Pipe.Broadcast("call.show", new { contact = label, number = shown, state = "ready", status = "Click Call Now or say “confirm call” to dial via Bluetooth / Phone Link." });
+                return Say($"Ready to call {label} at {shown}. Click Call Now or confirm to dial.", $"{label} ({shown}) ko call karne ke liye ready hoon. Call Now dabaiye.", $"{label} ({shown}) को कॉल करने के लिए तैयार हूँ। Call Now दबाएँ।");
+            }
+            case "upload.open":
+                var upMode = i["mode"] == "folder" ? "folder" : "file";
+                k.Pipe.Broadcast("upload.show", new { mode = upMode });
+                return Say(upMode == "folder" ? "Folder upload window is ready. Drop a folder or click Browse Folder." : "File upload window is ready. Drop files or click Browse File.", upMode == "folder" ? "Folder upload window khol diya." : "File upload window khol diya.", upMode == "folder" ? "फ़ोल्डर अपलोड विंडो खोल दी है।" : "फ़ाइल अपलोड विंडो खोल दी है।");
             case "terminate":
                 k.Terminate?.Invoke();
                 return Say("Going to sleep. Open me manually when you need me again.", "NOVA so raha hai. Jab zaroorat ho, phir se open kijiye.", "नोवा बंद हो रहा है। जब ज़रूरत हो, फिर से खोलिए।");

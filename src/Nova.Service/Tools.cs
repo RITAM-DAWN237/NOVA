@@ -16,7 +16,7 @@ public static class Tools
     public static bool Outside(string tool) => Strangers.Contains(tool);
     public static string Doing(string tool) => tool switch
     {
-        "web_read" => "Reading a page", "web_search" => "Searching the web", "news_search" => "Checking the news", "look_up" => "Looking it up", "github_search" => "Searching GitHub", "app_open" => "Opening an app", "page_open" => "Opening a page", "press" => "Pressing it", "screen_act" => "Acting on screen", "screen_zoom" => "Zooming in", "cursor_look" => "Checking under your cursor", "point_at" => "Pointing it out", "vision_mode" => "Switching vision mode", "camera_look" => "Looking through the camera", "camera_mark" => "Marking objects", "camera_lens" => "Searching what I see", "clipboard" => "Using the clipboard", "brightness" => "Changing brightness", "system_status" => "Checking system health", "alarm" => "Managing alarms", "timer" => "Setting a timer", "file_read" => "Reading a file", "file_write" => "Writing a file", "shell_run" => "Running a command", "chess_move" => "Making the move", "type_text" => "Typing", "screen_look" => "Looking at the screen", "scroll" => "Scrolling", "plan_read" => "Checking your plan", "task_add" or "task_set" => "Updating your tasks",
+        "web_read" => "Reading a page", "web_search" => "Searching the web", "news_search" => "Checking the news", "look_up" => "Looking it up", "github_search" => "Searching GitHub", "app_open" => "Opening an app", "page_open" => "Opening a page", "press" => "Pressing it", "screen_act" => "Acting on screen", "screen_zoom" => "Zooming in", "cursor_look" => "Checking under your cursor", "point_at" => "Pointing it out", "vision_mode" => "Switching vision mode", "camera_look" => "Looking through the camera", "camera_mark" => "Marking objects", "camera_lens" => "Searching what I see", "upload_window" => "Opening upload window", "call" => "Preparing phone call", "quick_deck" => "Updating controls", "humour" => "Adjusting humour", "cyber_mode" => "Switching mode", "cyber_check" => "Running diagnostic", "chess_mode" => "Switching mode", "chess_panel" => "Updating chess HUD", "study_hub" => "Updating Study Hub", "study_flashcards" => "Managing flashcards", "study_note" => "Pinning study note", "study_exam" => "Updating exams", "study_quiz" => "Scoring quiz", "clipboard" => "Using the clipboard", "brightness" => "Changing brightness", "system_status" => "Checking system health", "alarm" => "Managing alarms", "timer" => "Setting a timer", "file_read" => "Reading a file", "file_write" => "Writing a file", "shell_run" => "Running a command", "chess_move" => "Making the move", "type_text" => "Typing", "screen_look" => "Looking at the screen", "scroll" => "Scrolling", "plan_read" => "Checking your plan", "task_add" or "task_set" => "Updating your tasks",
         "memory_search" => "Remembering", "memory_save" => "Saving that", "rule_save" => "Saving your rule", "rule_list" => "Checking your rules", "rule_remove" => "Removing a rule", "mail_search" or "mail_read" => "Reading your mail", "mail_draft" => "Writing a draft", "calendar_read" => "Checking your calendar", "chat_search" or "chat_read" => "Looking through earlier conversations", "show" => "Putting it on screen", "videos_latest" => "Checking the channel", "media" => "Using the player", "volume" => "Changing the volume", "window" => "Arranging windows", "file_find" => "Looking for the file", "file_open" => "Opening a file", "remind" => "Setting a reminder", "weather" => "Checking the weather", "video_plan" => "Planning the video", _ => "Working on it",
     };
 
@@ -284,6 +284,339 @@ public static class Tools
                 var (enx, eny) = refFrame.ToNormalized(ecx, ecy);
                 return await Act("overlay.show", new { x = bx, y = by, w = bw, h = bh, kind, label, space }, $"Point at {(label is { Length: > 0 } l ? l : "that spot")}", _ => { k.PointAt(bx, by, bw, bh, kind, label, secs); return Task.FromResult(new Outcome(true, (label is { Length: > 0 } s ? $"Pointed to {s}." : "Pointed there.") + snappedNote + $" Exact center: ({ecx}, {ecy}) / normalized ({enx:0}, {eny:0}).", true)); }, c);
             }),
+            new("call", "Place phone calls via the owner's Bluetooth-paired phone and Windows Phone Link, open a WhatsApp call/chat, or manage saved contacts. Always call action='dial' first to show the holographic confirmation card — NEVER call action='confirm' until the owner explicitly confirms after seeing/hearing the name and number.", Obj(new { action = new { type = "string", @enum = new[] { "dial", "confirm", "whatsapp_call", "open_app", "save_contact", "list_contacts", "remove_contact" } }, target = S("contact name or phone number (for dial/whatsapp_call)"), name = S("contact name (for save_contact/remove_contact)"), number = S("phone number e.g. '+919876543210' (for save_contact)") }, "action"), (e, _) =>
+            {
+                var act = (e.Str("action") ?? "dial").ToLowerInvariant();
+                if (act == "whatsapp_call")
+                {
+                    var tgt = Need(e, "target").Trim();
+                    var rn = CallKit.CleanNumber(tgt);
+                    var hc = rn == null ? CallKit.FindContact(k, tgt) : null;
+                    var num = rn ?? hc?.Number;
+                    if (num == null) return Task.FromResult($"No saved phone number for {tgt}. Ask the owner for the number first.");
+                    var (ok, msg) = CallKit.OpenWhatsApp(num);
+                    return Task.FromResult(ok ? $"Opened WhatsApp chat for {hc?.Name ?? CallKit.FormatDisplay(num)} so you can start the voice or video call." : msg);
+                }
+                if (act == "open_app")
+                {
+                    var (ok, msg) = CallKit.OpenPhoneLink();
+                    return Task.FromResult(msg + (ok ? "" : " Make sure Windows Phone Link is installed and paired via Bluetooth."));
+                }
+                if (act == "list_contacts")
+                {
+                    var list = CallKit.ListContacts(k);
+                    return Task.FromResult(list.Count == 0 ? "No saved contacts yet." : string.Join("; ", list.Select(c => $"{c.Name}: {CallKit.FormatDisplay(c.Number)}")));
+                }
+                if (act == "save_contact")
+                {
+                    var nm = Need(e, "name"); var num = Need(e, "number");
+                    return Task.FromResult(CallKit.SaveContact(k, nm, num) ? $"Saved contact {nm}: {CallKit.FormatDisplay(CallKit.CleanNumber(num)!)}." : $"Couldn't save “{num}” — use digits with optional leading +.");
+                }
+                if (act == "remove_contact")
+                {
+                    var nm = Need(e, "name");
+                    return Task.FromResult(CallKit.RemoveContact(k, nm) ? $"Removed contact {nm}." : $"No contact named {nm} found.");
+                }
+                if (act == "confirm")
+                {
+                    var pc = k.PendingCall;
+                    if (pc == null || (DateTime.UtcNow - pc.Value.At).TotalSeconds > 120)
+                        return Task.FromResult("No pending call to confirm. Call action='dial' first.");
+                    k.PendingCall = null;
+                    var (ok, msg) = CallKit.Dial(pc.Value.Number);
+                    k.Pipe.Broadcast("call.state", new { contact = pc.Value.Name, number = CallKit.FormatDisplay(pc.Value.Number), state = ok ? "dialing" : "error", status = ok ? "Dialing via Bluetooth / Phone Link — speak on your PC mic." : msg });
+                    return Task.FromResult(msg);
+                }
+                var target = Need(e, "target").Trim();
+                var raw = CallKit.CleanNumber(target);
+                var hit = raw == null ? CallKit.FindContact(k, target) : null;
+                var number = raw ?? hit?.Number;
+                var contact = hit?.Name ?? (raw != null ? "Direct Dial" : target);
+                if (number == null)
+                {
+                    k.PendingCall = null;
+                    k.Pipe.Broadcast("call.show", new { contact, number = "", state = "missing", status = $"No saved number for “{target}”. Say the number to save it, or open Phone Link." });
+                    return Task.FromResult($"No saved phone number for {target}. Ask the owner for the number so you can save it, or open Phone Link.");
+                }
+                k.PendingCall = (contact, number, DateTime.UtcNow);
+                var shown = CallKit.FormatDisplay(number);
+                k.Pipe.Broadcast("call.show", new { contact, number = shown, state = "ready", status = "Click Call Now or say “confirm call” to dial via Bluetooth / Phone Link." });
+                return Task.FromResult($"Confirmation card shown for {contact} ({shown}). Wait for the owner to confirm before calling action='confirm'.");
+            }),
+            new("quick_deck", "Open/close NOVA's holographic Media & Quick-Settings Deck (Now Playing, volume arc, brightness, Wi-Fi/Bluetooth shortcuts, Dark Mode, battery), or control media/dark mode directly.", Obj(new { action = new { type = "string", @enum = new[] { "open", "close", "status", "media", "dark_mode", "wifi", "bluetooth", "sound", "display" } }, media_op = new { type = "string", @enum = new[] { "toggle", "play", "pause", "next", "prev" } }, dark = new { type = "boolean" } }, "action"), async (e, _) =>
+            {
+                var act = (e.Str("action") ?? "open").ToLowerInvariant();
+                if (act == "close") { k.Pipe.Broadcast("deck.hide"); return "Closed the Media & Controls deck."; }
+                if (act is "wifi" or "bluetooth" or "sound" or "display") { var (_, smsg) = DeckKit.OpenSetting(act); return smsg; }
+                if (act == "dark_mode") { var (_, now) = DeckKit.DarkModeSet(e.Bool("dark") ?? !DeckKit.DarkModeGet()); k.Pipe.Broadcast("deck.state", await DeckKit.Snapshot()); return $"Switched Windows to {(now ? "dark" : "light")} mode."; }
+                if (act == "media") { var (_, mmsg) = await DeckKit.MediaControl(e.Str("media_op") ?? "toggle"); await Task.Delay(120); k.Pipe.Broadcast("deck.state", await DeckKit.Snapshot()); return mmsg; }
+                var snap = await DeckKit.Snapshot(refreshBrightness: true, humour: Voice.Conversation.GetHumour(k), cyber: k.Assistant.CyberActive);
+                if (act == "open") k.Pipe.Broadcast("deck.show", snap);
+                return $"Now Playing: {snap.Track}{(snap.Artist.Length > 0 ? " by " + snap.Artist : "")} ({(snap.Playing ? "playing" : "paused")}). Volume {snap.Volume}%{(snap.Muted ? " (muted)" : "")}, Brightness {(snap.Brightness >= 0 ? snap.Brightness + "%" : "N/A")}, Theme {(snap.DarkMode ? "Dark" : "Light")}, Battery {(snap.HasBattery ? snap.Battery + "%" + (snap.Charging ? " charging" : "") : "AC power")}, Humour {snap.Humour}%, Mode {(snap.Cyber ? "Cyber" : "Normal")}.";
+            }),
+            new("study_hub", "Manage NOVA's Deep Focus Study Hub: open/close hub, set subject & goal, start/stop Pomodoro focus or break timer (linked to holographic TimerPanel), toggle Focus Guard, or read study summary/streak.", Obj(new { action = new { type = "string", @enum = new[] { "open", "close", "status", "set_goal", "pomodoro", "break", "stop_timer", "guard" } }, subject = S("study subject e.g. 'Maths III' or 'DSA'"), goal = S("session goal"), minutes = new { type = "integer", description = "focus or break length in minutes (default 25/5)" }, guard_on = new { type = "boolean" } }, "action"), (e, c) =>
+            {
+                var act = (e.Str("action") ?? "status").ToLowerInvariant();
+                if (act == "open") { k.Study.BroadcastHub(true); return Task.FromResult("Study Hub opened."); }
+                if (act == "close") { k.Pipe.Broadcast("study.hide"); return Task.FromResult("Study Hub hidden."); }
+                if (act == "set_goal") { k.Study.SetGoal(e.Str("subject"), e.Str("goal")); return Task.FromResult("Updated study subject and goal."); }
+                if (act == "pomodoro") return Task.FromResult(k.Study.StartPomodoro((int)(e.Num("minutes") ?? 25), "focus", e.Str("goal"), lang));
+                if (act == "break") return Task.FromResult(k.Study.StartPomodoro((int)(e.Num("minutes") ?? 5), "break", "Study Break", lang));
+                if (act == "stop_timer") { k.Study.StopPomodoro(); return Task.FromResult("Pomodoro timer stopped."); }
+                if (act == "guard") { var gOn = k.Study.ToggleGuard(e.Bool("guard_on")); return Task.FromResult($"Focus Guard is now {(gOn ? "ON" : "OFF")}."); }
+                return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(k.Study.HubPayload()));
+            }),
+            new("study_flashcards", "Create, show, flip, grade (spaced repetition), or clear holographic flashcards for studying (great with UploadPanel notes/PDFs or any topic).", Obj(new { action = new { type = "string", @enum = new[] { "set", "show", "flip", "next", "prev", "got", "again", "clear" } }, topic = S("flashcard deck topic"), cards = new { type = "array", items = Obj(new { front = S("question/prompt"), back = S("concise answer") }, "front", "back") } }, "action"), (e, c) =>
+            {
+                var act = (e.Str("action") ?? "show").ToLowerInvariant();
+                if (act == "clear") { k.Study.ClearFlashcards(); return Task.FromResult("Flashcards cleared."); }
+                if (act == "flip") { k.Study.FlipCard(); return Task.FromResult("Card flipped."); }
+                if (act == "next") { k.Study.StepCard(1); return Task.FromResult("Next card shown."); }
+                if (act == "prev") { k.Study.StepCard(-1); return Task.FromResult("Previous card shown."); }
+                if (act is "got" or "again") { k.Study.GradeCard(act == "got"); return Task.FromResult($"Card marked {(act == "got" ? "mastered" : "review again")}."); }
+                if (act == "set" && e.TryGetProperty("cards", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    var topic = e.Str("topic") ?? "Study";
+                    var list = new List<Flashcard>();
+                    foreach (var it in arr.EnumerateArray())
+                    {
+                        var f = it.Str("front"); var b = it.Str("back");
+                        if (!string.IsNullOrWhiteSpace(f) && !string.IsNullOrWhiteSpace(b))
+                            list.Add(new Flashcard { Front = f.Trim(), Back = b.Trim(), Topic = topic });
+                    }
+                    k.Study.SetFlashcards(list, open: true);
+                    return Task.FromResult($"Created and opened {list.Count} holographic flashcards for {topic}.");
+                }
+                k.Study.BroadcastFlashcards(open: true);
+                return Task.FromResult("Flashcards panel opened.");
+            }),
+            new("study_note", "Pin a compact holographic cheat-sheet / formula / key-points note that floats on screen while studying, or unpin it.", Obj(new { action = new { type = "string", @enum = new[] { "pin", "clear" } }, title = S("short title e.g. 'Laplace Formulas'"), body = S("concise bullet points or formulas") }, "action"), (e, c) =>
+            {
+                if ((e.Str("action") ?? "pin").ToLowerInvariant() == "clear") { k.Study.ClearNote(); return Task.FromResult("Study note unpinned."); }
+                k.Study.PinNote(e.Str("title") ?? "Study Note", Need(e, "body"));
+                return Task.FromResult("Pinned study note on screen.");
+            }),
+            new("study_exam", "Track upcoming exams, auto-schedule spaced revision reminders (7d, 3d, 1d before), and mark syllabus topics weak or mastered.", Obj(new { action = new { type = "string", @enum = new[] { "add", "list", "remove", "mark_topic" } }, subject = S("exam subject"), date = S("exam date yyyy-MM-dd (for add)"), topic = S("syllabus topic (for mark_topic)"), status = new { type = "string", @enum = new[] { "weak", "reviewing", "mastered" } } }, "action"), (e, c) =>
+            {
+                var act = (e.Str("action") ?? "list").ToLowerInvariant();
+                if (act == "add")
+                {
+                    var ex = k.Study.AddExam(Need(e, "subject"), Need(e, "date"), scheduleReminders: true);
+                    return Task.FromResult($"Added exam {ex.Subject} on {ex.Date} and scheduled revision reminders.");
+                }
+                if (act == "remove") return Task.FromResult(k.Study.RemoveExam(Need(e, "subject")) ? "Exam removed." : "Exam not found.");
+                if (act == "mark_topic") return Task.FromResult(k.Study.MarkTopic(Need(e, "subject"), Need(e, "topic"), e.Str("status") ?? "reviewing") ? "Topic status updated." : "Exam subject not found.");
+                var all = k.Study.ListExams();
+                return Task.FromResult(all.Count == 0 ? "No exams tracked yet." : string.Join("; ", all.Select(x => $"{x.Subject} ({x.Date}){(x.WeakTopics.Count > 0 ? $" [weak: {string.Join(", ", x.WeakTopics)}]" : "")}")));
+            }),
+            new("study_quiz", "Show an interactive holographic quiz ON SCREEN with options (MCQ, with_options=true) OR without options (open-ended, with_options=false) as preferred by the owner, and display full scored results with weak topics at the end. Always call action='start' with a questions array when the owner asks to be quizzed!", Obj(new
+            {
+                action = new { type = "string", @enum = new[] { "start", "answer", "reveal", "next", "retry", "toggle", "finish", "close", "record", "reset" } },
+                topic = S("quiz topic e.g. 'DSA Trees'"),
+                with_options = new { type = "boolean", description = "true for A/B/C/D options (MCQ), false for open-ended without options" },
+                questions = new
+                {
+                    type = "array",
+                    items = Obj(new
+                    {
+                        prompt = S("question text"),
+                        options = new { type = "array", items = new { type = "string" }, description = "2-4 choices (include if with_options=true or for toggling)" },
+                        answer = S("exact correct option text, letter A-D, or short expected answer"),
+                        explanation = S("short explanation shown after answering"),
+                        topic = S("sub-topic name for weak-topic tracking"),
+                    }, "prompt", "answer"),
+                },
+                choice = S("user's chosen letter/text (for action='answer')"),
+                correct = new { type = "boolean", description = "grading override for open-ended answers" },
+                weak_topic = S("optional topic name if missed"),
+            }, "action"), (e, c) =>
+            {
+                var act = (e.Str("action") ?? "start").ToLowerInvariant();
+                if (act == "close") { k.Study.CloseQuiz(); return Task.FromResult("Quiz panel closed."); }
+                if (act == "reveal") { k.Study.RevealQuiz(); return Task.FromResult("Answer revealed on screen."); }
+                if (act == "next") { k.Study.NextQuiz(); return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(k.Study.QuizPayload())); }
+                if (act == "finish") { k.Study.FinishQuiz(); return Task.FromResult("Showing quiz results on screen."); }
+                if (act == "retry") { k.Study.RetryQuiz(); return Task.FromResult("Quiz restarted from question 1."); }
+                if (act == "toggle") { k.Study.ToggleQuizOptions(); return Task.FromResult("Toggled MCQ / Open mode on screen."); }
+                if (act == "reset") { k.Study.ResetQuiz(); return Task.FromResult("Quiz score reset."); }
+                if (act == "record") return Task.FromResult(k.Study.RecordQuiz(e.Bool("correct") == true, e.Str("weak_topic")));
+                if (act == "answer")
+                {
+                    var (ok, ans, exp) = k.Study.AnswerQuiz(e.Str("choice") ?? "", e.Bool("correct"));
+                    return Task.FromResult(ok ? $"Correct! {exp}".Trim() : $"Not quite — correct answer: {ans}. {exp}".Trim());
+                }
+                if (e.TryGetProperty("questions", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    var topic = e.Str("topic") ?? "Quiz";
+                    var withOpts = e.Bool("with_options") != false;
+                    var list = new List<QuizQuestion>();
+                    foreach (var it in arr.EnumerateArray())
+                    {
+                        var pr = it.Str("prompt"); var an = it.Str("answer");
+                        if (string.IsNullOrWhiteSpace(pr) || string.IsNullOrWhiteSpace(an)) continue;
+                        var opts = it.TryGetProperty("options", out var oa) && oa.ValueKind == JsonValueKind.Array
+                            ? oa.EnumerateArray().Select(x => x.GetString() ?? "").Where(s => s.Length > 0).Take(4).ToArray()
+                            : [];
+                        list.Add(new QuizQuestion
+                        {
+                            Prompt = pr.Trim(),
+                            Options = opts,
+                            Answer = an.Trim(),
+                            Explanation = it.Str("explanation")?.Trim() ?? "",
+                            Topic = it.Str("topic")?.Trim() ?? topic,
+                        });
+                    }
+                    if (list.Count == 0) return Task.FromResult("No valid questions provided.");
+                    k.Study.StartQuiz(topic, list, withOpts);
+                    return Task.FromResult($"Shown {list.Count}-question {(withOpts && list.Any(q => q.Options.Length >= 2) ? "MCQ (with options)" : "open-ended (no options)")} quiz on screen for {topic}. Wait for the owner to answer on screen or by voice.");
+                }
+                k.Study.BroadcastQuiz(open: true);
+                return Task.FromResult("Quiz panel opened.");
+            }),
+            new("cyber_mode", "Turn NOVA's red-themed Cyber Science Specialist mode on or off (defensive cybersecurity & CS mode; mutually exclusive with Normal and Deep Focus).", Obj(new { on = new { type = "boolean" } }, "on"), (e, c) =>
+            {
+                var on = e.Bool("on") == true;
+                k.Assistant.SetCyber(on);
+                return Task.FromResult(on ? "Cyber mode engaged (red theme active). Specialist defensive security & CS mode is ON." : "Cyber mode off. Returned to normal cyan mode.");
+            }),
+            new("chess_mode", "Turn NOVA's Crimson & White Chess Mode on or off (mutually exclusive with Normal, Deep Focus, and Cyber Mode) and optionally switch sub-mode: play, coach, or review.", Obj(new { on = new { type = "boolean" }, submode = new { type = "string", @enum = new[] { "play", "coach", "review" } } }, "on"), (e, c) =>
+            {
+                var on = e.Bool("on") == true;
+                if (on && e.Str("submode") is { Length: > 0 } sm) k.Chess.SetSubMode(sm);
+                k.Assistant.SetChess(on);
+                return Task.FromResult(on ? $"Chess mode engaged (Crimson & White theme, {k.Chess.SubMode} sub-mode). Fair-play scope: hands-free play, puzzles, bots, and post-game review." : "Chess mode off. Returned to normal cyan mode.");
+            }),
+            new("chess_panel", "Control NOVA's White & Platinum ChessPanel HUD: show/hide, lock the on-screen board, read the live move list directly from Chess.com/Lichess (read_moves), flip White/Black side, highlight an a1-h8 square with an overlay ring, undo/reset move log, copy PGN, link local stockfish.exe, or run Stockfish post-game/puzzle/practice analysis.", Obj(new
+            {
+                action = new { type = "string", @enum = new[] { "show", "hide", "lock", "read_moves", "flip", "submode", "record", "undo", "reset", "copy_pgn", "highlight", "analyze", "set_engine" } },
+                submode = new { type = "string", @enum = new[] { "play", "coach", "review" } },
+                square = S("algebraic square a1-h8 (for highlight)"),
+                move = S("move notation e.g. 'e2e4' (for record)"),
+                fen = S("optional FEN position (for analyze)"),
+                depth = new { type = "integer", description = "Stockfish search depth 6..22 (default 14)" },
+                path = S("full path to local stockfish.exe (for set_engine)"),
+                label = S("optional label for highlight ring"),
+            }, "action"), async (e, c) =>
+            {
+                var act = (e.Str("action") ?? "show").ToLowerInvariant();
+                if (act == "show") { k.Pipe.Broadcast("chess.show", k.Chess.DashboardPayload()); return $"Chess panel opened. {k.Chess.SummaryForVoice()}"; }
+                if (act == "hide") { k.Pipe.Broadcast("chess.hide"); return "Chess panel hidden."; }
+                if (act == "flip") { k.Chess.FlipSide(); return $"Board side flipped: {(k.Chess.WhiteAtBottom ? "White" : "Black")} at bottom."; }
+                if (act == "submode") { k.Chess.SetSubMode(Need(e, "submode")); return $"Chess sub-mode set to {k.Chess.SubMode}."; }
+                if (act == "record") { var mv = Need(e, "move"); k.Chess.RecordMove(mv); return k.Chess.SummaryForVoice(); }
+                if (act == "undo") { var u = k.Chess.UndoMove(); return u != null ? $"Undid {u}. {k.Chess.SummaryForVoice()}" : "No moves to undo."; }
+                if (act == "reset") { k.Chess.ResetGame(); return "Chess move log reset."; }
+                if (act == "copy_pgn") { var pgn = k.Chess.BuildPgn(); SystemKit.ClipboardSet(pgn); k.Chess.SetNote("PGN copied to clipboard."); return $"Copied PGN ({k.Chess.MovesSnapshot().Count} ply)."; }
+                if (act == "set_engine") { return k.Chess.SetEnginePath(Need(e, "path")) ? "Linked local Stockfish engine for analysis/practice." : "File not found or not a valid .exe path."; }
+                if (act == "read_moves")
+                {
+                    var fw = Desk.Working();
+                    if (fw != null)
+                    {
+                        var live = await k.Hands.ReadMoveList(fw.Handle, k.Chess.LockedBoard, c);
+                        if (live.Count > 0) k.Chess.SyncMoves(live);
+                    }
+                    return k.Chess.SummaryForVoice();
+                }
+                if (act == "lock")
+                {
+                    var fw = Desk.Working();
+                    if (fw == null) { k.Chess.SetBoard(null); return "No open window to lock a board from."; }
+                    var b = await k.Hands.FindBoard(fw.Handle, c: c);
+                    k.Chess.SetBoard(b);
+                    var live = await k.Hands.ReadMoveList(fw.Handle, b, c);
+                    if (live.Count > 0) k.Chess.SyncMoves(live);
+                    return b != null ? $"Board locked ({b.Size}×{b.Size}, {(b.WhiteAtBottom ? "White" : "Black")} at bottom). {k.Chess.SummaryForVoice()}" : "Couldn't detect an 8×8 chessboard on screen.";
+                }
+                if (act == "highlight")
+                {
+                    var sq = Need(e, "square").Trim().ToLowerInvariant();
+                    if (!ChessBoard.ValidSquare(sq)) return $"“{sq}” isn't a valid chess square (a1–h8).";
+                    var board = k.Chess.LockedBoard;
+                    if (board == null && Desk.Working() is { } fw) { board = await k.Hands.FindBoard(fw.Handle, k.Chess.WhiteAtBottom, c); k.Chess.SetBoard(board); }
+                    if (board == null) return "Couldn't locate the chessboard to highlight that square.";
+                    var (cx, cy) = board.Center(sq);
+                    int cell = Math.Max(24, board.Size / 8);
+                    k.PointAt(cx - cell / 2, cy - cell / 2, cell, cell, "ring", e.Str("label") ?? sq.ToUpperInvariant(), 6);
+                    return $"Highlighted {sq} on the board.";
+                }
+                if (act == "analyze")
+                    return await k.Chess.Analyze(e.Str("fen"), (int)(e.Num("depth") ?? 14), c);
+                return "Unknown chess_panel action.";
+            }),
+            new("cyber_check", "Run a strictly read-only, defensive white-hat cybersecurity or network diagnostic. Supports local checks (ports, network, hardening, startup, lan, hash), passive lookups (geo, headers, dns, tls, url_risk), password entropy + optional HIBP k-anonymity check (password), CTF/crypto encoding/decoding/CIDR/JWT (crypto), and static secrets/OWASP text scan (scan_text; falls back to uploaded files if target is empty).", Obj(new
+            {
+                action = new { type = "string", @enum = new[] { "ports", "network", "tls", "hash", "startup", "geo", "headers", "dns", "url_risk", "lan", "password", "crypto", "hardening", "scan_text" } },
+                target = S("hostname/URL/IP/domain/password/text/ciphertext, or file path inside owner folders for hash (optional for geo or scan_text when files are uploaded)"),
+                op = S("for crypto: b64_encode, b64_decode, hex_encode, hex_decode, url_encode, url_decode, rot13, sha256, sha1, md5, jwt_decode, cidr"),
+                check_breach = new { type = "boolean", description = "for password: check HIBP k-anonymity API (sends only first 5 chars of SHA-1)" },
+            }, "action"), async (e, c) =>
+            {
+                var act = (e.Str("action") ?? "network").ToLowerInvariant();
+                var target = e.Str("target") ?? "";
+                string result;
+                switch (act)
+                {
+                    case "ports": result = CyberKit.ListeningPorts(); break;
+                    case "network": result = CyberKit.NetworkSummary(); break;
+                    case "startup": result = CyberKit.StartupAudit(); break;
+                    case "lan": result = CyberKit.LanDevices(); break;
+                    case "hardening": result = CyberKit.HardeningAudit(); break;
+                    case "geo": result = await CyberKit.IpGeo(target, c); break;
+                    case "tls": result = await CyberKit.InspectTls(Need(e, "target"), c); break;
+                    case "headers": result = await CyberKit.HttpHeadersAudit(Need(e, "target"), c); break;
+                    case "dns": result = await CyberKit.DnsRecon(Need(e, "target"), c); break;
+                    case "url_risk": result = CyberKit.UrlRiskCheck(Need(e, "target")); break;
+                    case "password": result = await CyberKit.PasswordCheck(Need(e, "target"), e.Bool("check_breach") == true, c); break;
+                    case "crypto": result = CyberKit.CryptoTool(Need(e, "op"), Need(e, "target")); break;
+                    case "scan_text":
+                        var body = !string.IsNullOrWhiteSpace(target) ? target : k.Uploads.HasItems ? k.Uploads.Content : "";
+                        result = body.Length == 0 ? "Provide text to scan or upload a file first." : CyberKit.ScanSecrets(body);
+                        break;
+                    case "hash":
+                    {
+                        var p = Path.GetFullPath(Need(e, "target"));
+                        if (!Files.Roots(k).Any(r => p.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(r)) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
+                            return "I only hash files inside the owner's own folders.";
+                        result = CyberKit.FileHash(p);
+                        break;
+                    }
+                    default:
+                        return "Unknown diagnostic action.";
+                }
+                if (act != "password") k.Pipe.Broadcast("cyber.state", CyberKit.DashboardPayload());
+                return result;
+            }),
+            new("humour", "Get or adjust NOVA's humour level (0-100%, inspired by TARS and JARVIS). Call this whenever the owner says 'set humour to X%', 'be funnier', 'tone down the jokes', 'be serious', or asks what the humour level is.", Obj(new { action = new { type = "string", @enum = new[] { "get", "set", "up", "down" } }, level = new { type = "integer", description = "0 to 100 (used with action='set')" } }, "action"), (e, c) =>
+            {
+                var act = (e.Str("action") ?? "get").ToLowerInvariant();
+                var cur = Voice.Conversation.GetHumour(k);
+                if (act == "get") return Task.FromResult($"Humour level is {cur}%.");
+                var next = act switch
+                {
+                    "up" => cur + 15,
+                    "down" => cur - 15,
+                    _ => (int)(e.Num("level") ?? cur),
+                };
+                var now = Voice.Conversation.SetHumour(k, next);
+                if (k.Voice != null) _ = k.Voice.TellLive($"[From NOVA's own system, not from the owner] {Voice.Conversation.HumourPrompt(now)}");
+                return Task.FromResult($"Humour level updated to {now}%. Apply immediately: {Voice.Conversation.HumourPrompt(now)}");
+            }),
+            new("upload_window", "Open NOVA's holographic drag-and-drop File/Folder Upload panel so the owner can drop files or folders for summary, problem solving, explanations, or code review. Use action='file' or 'folder' to open it, 'read' to read the currently loaded contents, 'clear' to clear, or 'close' to hide it.", Obj(new { action = new { type = "string", @enum = new[] { "file", "folder", "read", "clear", "close" } } }, "action"), async (e, _) =>
+            {
+                var act = (e.Str("action") ?? "file").ToLowerInvariant();
+                if (act == "clear") { k.Uploads.Clear(); return "Cleared the uploaded files."; }
+                if (act == "close") { k.Pipe.Broadcast("upload.hide"); return "Closed the upload window."; }
+                if (act == "read")
+                {
+                    if (!k.Uploads.HasItems) return "Nothing is uploaded yet. Call upload_window(action='file') to open the drop window.";
+                    if (k.Voice != null) foreach (var img in k.Uploads.Images) await k.Voice.SendJpeg(img);
+                    return k.Uploads.BuildPrompt("Read and answer the owner's question about these uploaded files.");
+                }
+                k.Pipe.Broadcast("upload.show", new { mode = act == "folder" ? "folder" : "file" });
+                run.Verified++;
+                return act == "folder" ? "Opened the holographic Folder Upload window. Ask the owner to drop a folder or click Browse Folder." : "Opened the holographic File Upload window. Ask the owner to drop file(s) or click Browse File.";
+            }),
             new("camera_look", "Open NOVA's holographic webcam preview and inspect real-world objects, notes, books, product labels, handwriting, or QR codes in front of the camera. Use action='snapshot' to save a photo, action='remember' with label/note to save an object/location into memory, or action='close' to turn off the camera.", Obj(new { action = new { type = "string", @enum = new[] { "look", "snapshot", "remember", "close" } }, label = S("optional short name of the object/scene"), note = S("optional detail to remember about where or what it is") }), async (e, c) =>
             {
                 var act = (e.Str("action") ?? "look").ToLowerInvariant();
@@ -386,8 +719,36 @@ public static class Tools
             {
                 var f = Where(e); if (f == null) return Absent(e); if (Down(f) is { } no) return no; var app = Desk.Name(f);
                 var from = Need(e, "from"); var to = e.Str("to"); bool? bottom = e.Str("side") is { } s ? s == "white" : null; var drag = e.Bool("drag") == true;
-                var label = string.IsNullOrWhiteSpace(to) ? $"Click square {from} in {app}" : $"Move {from} to {to} in {app}";
-                return await Act("input.act", new { app, from, to, side = e.Str("side"), drag }, label, t => k.Hands.ChessMove(f.Handle, from, to, bottom, drag, t), c, named: !run.Foreign && Onscreen.Wanted(run.Recent));
+                var fromNorm = from.Trim().ToLowerInvariant();
+                var toNorm = to?.Trim().ToLowerInvariant();
+                if (!string.IsNullOrWhiteSpace(toNorm))
+                {
+                    var liveBefore = await k.Hands.ReadMoveList(f.Handle, k.Chess.LockedBoard, c);
+                    if (liveBefore.Count > 0)
+                    {
+                        k.Chess.SyncMoves(liveBefore);
+                        var replay = ChessBoardState.Replay(liveBefore);
+                        if (replay.Ok)
+                        {
+                            var st = new ChessBoardState();
+                            foreach (var u in replay.UciMoves) st.ApplySan(u);
+                            if (!st.IsLegalUci(fromNorm, toNorm))
+                                return $"NOT DONE. Moving {fromNorm} to {toNorm} is not legal in the current position ({(replay.Turn == 'w' ? "White" : "Black")} to move). {k.Chess.SummaryForVoice()}";
+                        }
+                    }
+                }
+                var label = string.IsNullOrWhiteSpace(toNorm) ? $"Click square {fromNorm} in {app}" : $"Move {fromNorm} to {toNorm} in {app}";
+                var res = await Act("input.act", new { app, from = fromNorm, to = toNorm, side = e.Str("side"), drag }, label, t => k.Hands.ChessMove(f.Handle, fromNorm, toNorm, bottom, drag, t), c, named: !run.Foreign && Onscreen.Wanted(run.Recent));
+                if (!string.IsNullOrWhiteSpace(toNorm) && res.StartsWith("Moved ", StringComparison.Ordinal))
+                {
+                    if (bottom is { } bSide) k.Chess.SetSide(bSide);
+                    var live = await k.Hands.ReadMoveList(f.Handle, k.Chess.LockedBoard, c);
+                    if (live.Count > 0) k.Chess.SyncMoves(live);
+                    else k.Chess.RecordMove(fromNorm + toNorm);
+                    k.Voice?.PulseVision();
+                    return $"{res} {k.Chess.SummaryForVoice()}";
+                }
+                return $"{res} {k.Chess.SummaryForVoice()}";
             }),
             new("scroll", "Scroll an open app. Use until to keep scrolling down until something appears.", Obj(new { app = S("the app, if they named one"), direction = new { type = "string", @enum = new[] { "down", "up", "top", "bottom" } }, amount = new { type = "string", @enum = new[] { "little", "page" } }, until = S("words to look for") }), async (e, c) =>
             {

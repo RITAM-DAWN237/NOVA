@@ -299,7 +299,7 @@ public sealed partial class HandsService(IPointer? pointer = null)
         else if (action == "move") { MoveMouse(p); await Task.Delay(80, c); }
         else if (action == "right_click") { SendMouse(p, 0x0008, 0x0010); await Task.Delay(200, c); }
         else if (action == "double_click") { SendMouse(p, 0x0002, 0x0004); await Task.Delay(60, c); SendMouse(p, 0x0002, 0x0004); await Task.Delay(120, c); Win.SetCursorPos(home.X, home.Y); }
-        else { SendMouse(p, 0x0002, 0x0004); await Task.Delay(80, c); Win.SetCursorPos(home.X, home.Y); }
+        else { await SendClickSlow(p, 0x0002, 0x0004, c); await Task.Delay(100, c); Win.SetCursorPos(home.X, home.Y); }
         _sight = null; pointer?.Clear();
         return new(true, action switch { "hover" => $"Hovered at ({x}, {y}).", "move" => $"Moved cursor to ({x}, {y}).", "right_click" => $"Right-clicked at ({x}, {y}).", "double_click" => $"Double-clicked at ({x}, {y}).", _ => $"Clicked at ({x}, {y})." }, true, new { x, y, action });
     }
@@ -341,18 +341,21 @@ public sealed partial class HandsService(IPointer? pointer = null)
         if (Win.GetAncestor(Win.WindowFromPoint(new Point { X = x1, Y = y1 }), 2) != window) return new(false, "Something is covering the starting point.");
         Win.GetCursorPos(out var home);
         if (pointer != null) { await Task.Delay(pointer.Move(x1, y1) + 20, c); pointer.Press(); }
-        Win.SendInput(2, [MouseInput(x1, y1, 0xC001), MouseInput(x1, y1, 0x0002)], Marshal.SizeOf<Win.INPUT>());
-        await Task.Delay(45, c);
-        const int steps = 10;
+        MoveMouse(new Point { X = x1, Y = y1 });
+        await Task.Delay(40, c);
+        Win.SendInput(1, [MouseInput(x1, y1, 0x0002)], Marshal.SizeOf<Win.INPUT>());
+        await Task.Delay(55, c);
+        const int steps = 12;
         for (int i = 1; i <= steps; i++)
         {
             c.ThrowIfCancellationRequested();
             int ix = x1 + (x2 - x1) * i / steps, iy = y1 + (y2 - y1) * i / steps;
             Win.SendInput(1, [MouseInput(ix, iy, 0xC001)], Marshal.SizeOf<Win.INPUT>());
-            await Task.Delay(16, c);
+            await Task.Delay(14, c);
         }
+        await Task.Delay(45, c);
         Win.SendInput(1, [MouseInput(x2, y2, 0x0004)], Marshal.SizeOf<Win.INPUT>());
-        await Task.Delay(60, c); Win.SetCursorPos(home.X, home.Y);
+        await Task.Delay(90, c); Win.SetCursorPos(home.X, home.Y);
         _sight = null; pointer?.Clear();
         return new(true, $"Dragged from ({x1}, {y1}) to ({x2}, {y2}).", true, new { from = new { x = x1, y = y1 }, to = new { x = x2, y = y2 } });
     }
@@ -462,6 +465,14 @@ public sealed partial class HandsService(IPointer? pointer = null)
     }
     static void MoveMouse(Point p) { Win.SetCursorPos(p.X, p.Y); Win.SendInput(1, [MouseInput(p.X, p.Y, 0xC001)], Marshal.SizeOf<Win.INPUT>()); }
     static void SendMouse(Point p, uint downFlag, uint upFlag) { Win.SetCursorPos(p.X, p.Y); Win.SendInput(3, [MouseInput(p.X, p.Y, 0xC001), MouseInput(p.X, p.Y, downFlag), MouseInput(p.X, p.Y, upFlag)], Marshal.SizeOf<Win.INPUT>()); }
+    static async Task SendClickSlow(Point p, uint downFlag, uint upFlag, CancellationToken c)
+    {
+        MoveMouse(p);
+        await Task.Delay(28, c);
+        Win.SendInput(1, [MouseInput(p.X, p.Y, downFlag)], Marshal.SizeOf<Win.INPUT>());
+        await Task.Delay(32, c);
+        Win.SendInput(1, [MouseInput(p.X, p.Y, upFlag)], Marshal.SizeOf<Win.INPUT>());
+    }
 
     static Point? FreePoint(Target t)
     {

@@ -23,7 +23,7 @@ public sealed class Oculus(Engine e)
     public void Set(State s) { State = s; _pupil.To = s switch { State.Listening => .44f, State.Thinking => .28f, State.Speaking => .34f, _ => .36f }; _voice.To = s is State.Listening or State.Speaking ? 1 : 0; _work.To = s == State.Thinking ? 1 : 0; Mine = s == State.Speaking; }
     public void Deepen(Func<double>? clock) { if (Deep) return; Skip(); Deep = true; DeepClock = clock; _deep = Still ? Cue.DeepEnd : 0; _relax = -1; _sent.Remove("deep"); _sent.Remove("set"); }
     public void Relax() { if (!Deep) return; Deep = false; _deep = -1; _relax = Still ? Cue.RelaxEnd : 0; }
-    public bool Hud; public void Look(float x, float y) { _look.To = Math.Clamp(x, -1, 1); _lookY.To = Math.Clamp(y, -1, 1); }
+    public bool Hud; public bool Cyber, Chess; Spring _cyberTint = new(0, 8, 1), _chessTint = new(0, 8, 1); public void Look(float x, float y) { _look.To = Math.Clamp(x, -1, 1); _lookY.To = Math.Clamp(y, -1, 1); }
     public bool Booting => _boot >= 0; public bool Changing => Deep && _deep < Cue.DeepEnd; public float Flash { get; private set; } public float Red { get; private set; }
 
     /// <returns>True while anything here is still moving.</returns>
@@ -33,8 +33,10 @@ public sealed class Oculus(Engine e)
         if (_boot >= 0) { _boot = (float)(BootClock?.Invoke() ?? _boot + dt); if (_boot >= Cue.Ignite) { _ign.To = 1; Fire("ignite"); } if (_boot >= Cue.Travel) Fire("travel"); if (_boot >= Cue.Dock) { _boot = -1; Built = true; Fire("ready"); } }
         if (_deep >= 0) { _deep = (float)(DeepClock?.Invoke() ?? _deep + dt); if (_deep >= Cue.Peak) Fire("deep"); if (_deep >= Cue.DeepEnd) { _deep = Cue.DeepEnd; DeepClock = null; Fire("set"); } }
         if (_relax >= 0 && (_relax += dt) > Cue.RelaxEnd) _relax = -1;
-        var live = State != State.Ambient || Deep && !Parked || Hud; if (!Still && live) { _turn += dt * (Deep ? .16f : .05f + .25f * _work.V); _run += dt * (.35f + .25f * _work.V); }
-        return _boot >= 0 || Changing || _relax >= 0 || live && !Still || live || !(X.Still && Y.Still && R.Still && _pupil.Still && _voice.Still && _ign.Still && _work.Still && _look.Still && _lookY.Still);
+        _cyberTint.To = Cyber && !Deep ? 1 : 0; _cyberTint.Step(dt); if (Still) _cyberTint.Jump(_cyberTint.To);
+        _chessTint.To = Chess && !Deep ? 1 : 0; _chessTint.Step(dt); if (Still) _chessTint.Jump(_chessTint.To);
+        var live = State != State.Ambient || Deep && !Parked || Hud || !_cyberTint.Still || !_chessTint.Still; if (!Still && live) { _turn += dt * (Deep ? .16f : .05f + .25f * _work.V); _run += dt * (.35f + .25f * _work.V); }
+        return _boot >= 0 || Changing || _relax >= 0 || !_cyberTint.Still || !_chessTint.Still || live && !Still || live || !(X.Still && Y.Still && R.Still && _pupil.Still && _voice.Still && _ign.Still && _work.Still && _look.Still && _lookY.Still);
     }
 
     public (float X, float Y) Gaze => (_look.V * .36f, _lookY.V * .30f); public float Turn => _turn;
@@ -42,7 +44,7 @@ public sealed class Oculus(Engine e)
     {
         float r = R.V, t = _boot; if (t >= 0 && t < .02f) return; bool boot = t >= 0, small = r < 40; float s = r / 100;
         // Where each part of the change has got to. Going back is the same path, faster.
-        float back = _relax < 0 ? 0 : 1 - Mo.Ease(_relax / Cue.RelaxLock), d = _deep, flood = d >= 0 ? Mo.Sat((d - Cue.Unlock) / .62f) : Mo.Sat(back * 1.6f), open = d >= 0 ? Mo.Out((d - Cue.Unlock) / .5f) : back; Red = flood;
+        float back = _relax < 0 ? 0 : 1 - Mo.Ease(_relax / Cue.RelaxLock), d = _deep, deepFlood = d >= 0 ? Mo.Sat((d - Cue.Unlock) / .62f) : Mo.Sat(back * 1.6f), flood = Math.Max(deepFlood, Math.Max(_cyberTint.V, _chessTint.V)), open = d >= 0 ? Mo.Out((d - Cue.Unlock) / .5f) : back; Red = flood; e.Cyber = _cyberTint.V > .01f && !Deep; e.Chess = _chessTint.V > .01f && !Deep;
         float Mark(int i) => d >= 0 ? Mo.Out((d - Cue.DeepCage[i] + .20f) / .30f) : Mo.Sat(back * 2.2f - i * .25f);
         float run = Mo.Sat((d - Cue.Spin) / (Cue.Peak - Cue.Spin)), melt = d >= 0 ? Mo.Ease((d - Cue.Spin - .38f) / (Cue.Peak - Cue.Spin - .38f)) : Mo.Sat(back * 2 - 1), turn = d >= 0 ? 7 / 3f * MathF.Pow(run, 2.2f) : 1 - back, blur = d >= 0 && run < 1 ? 7 / 3f * 2.2f * MathF.Pow(run, 1.2f) / (Cue.Peak - Cue.Spin) * .011f * MathF.Tau : 0;
         float flash = d >= Cue.Peak ? MathF.Exp(-(d - Cue.Peak) / .22f) : d > Cue.Spin ? .30f * run * run : 0; if (d >= 0) foreach (var k in Cue.DeepCage) if (d > k) flash = MathF.Max(flash, .28f * MathF.Exp(-(d - k) / .10f)); if (boot && t >= Cue.Ignite) flash = MathF.Max(flash, MathF.Exp(-(t - Cue.Ignite) / .16f)); Flash = flash;
@@ -50,18 +52,18 @@ public sealed class Oculus(Engine e)
         if (d >= 0) { foreach (var k in Cue.DeepCage.Append(Cue.Unlock)) knock += Mo.Knock(d, k) * .7f; knock += Mo.Knock(d, Cue.Peak) * 1.8f; } if (_relax >= 0) knock += Mo.Knock(_relax, Cue.RelaxLock);
         e.Sweep = 9; e.Crimson = flood; if (Still) knock = 0;
 
-        var sway = Still ? 0 : MathF.Sin(_turn * 2.2f) * .07f * (State != State.Ambient || Deep ? 1 : 0); var tone = Vector4.Lerp(Tone.Cyan, Tone.Crimson, flood); var pale = Vector4.Lerp(Tone.Ink, new(1, .62f, .56f, 1), flood);
+        var sway = Still ? 0 : MathF.Sin(_turn * 2.2f) * .07f * (State != State.Ambient || Deep ? 1 : 0); var whiteMode = _chessTint.V; var tone = Vector4.Lerp(Vector4.Lerp(Tone.Cyan, Tone.Crimson, flood), new(.96f, .97f, 1, 1), whiteMode); var pale = Vector4.Lerp(Vector4.Lerp(Tone.Ink, new(1, .62f, .56f, 1), flood), new(1, 1, 1, 1), whiteMode);
         float gx = _look.V * .36f + sway * .5f, gy = _lookY.V * .30f; var pose = Matrix4x4.CreateScale(s) * Matrix4x4.CreateRotationY(-gx * .85f + knock * .05f) * Matrix4x4.CreateRotationX(gy * .85f + knock * .035f) * Matrix4x4.CreateTranslation(X.V + knock * 1.2f * s * 2, Y.V, knock * 14 * s);
         e.Layer(); float lit = _ign.V, presence = boot ? Mo.Sat(t / .35f) : 1;
         // Something for light to sit against when the desktop behind is white.
-        e.Quad(Fx.Disc, X.V - r * 2.1f, Y.V - r * 2.1f, r * 4.2f, r * 4.2f, Vector4.Lerp(Hud ? new(.006f, .070f, .190f, 1) : Tone.Black, new(.22f, .008f, .020f, 1), flood).Al((small ? .85f : .96f) * presence), new(r * 2.05f, 1, 0, 0), new(r * 4.2f, 0, 0, 0));
+        e.Quad(Fx.Disc, X.V - r * 2.1f, Y.V - r * 2.1f, r * 4.2f, r * 4.2f, Vector4.Lerp(Vector4.Lerp(Hud ? new(.006f, .070f, .190f, 1) : Tone.Black, new(.22f, .008f, .020f, 1), flood), new(.14f, .15f, .17f, 1), whiteMode).Al((small ? .85f : .96f) * presence), new(r * 2.05f, 1, 0, 0), new(r * 4.2f, 0, 0, 0));
         e.Quad(Fx.Glow, X.V - r * 2.6f, Y.V - r * 2.6f, r * 5.2f, r * 5.2f, tone.Al(.16f * lit * presence + .22f * flood));
         if (flash > .004f) e.Quad(Fx.Glow, X.V - r * 4.2f, Y.V - r * 4.2f, r * 8.4f, r * 8.4f, tone.Al(flash * .55f));
 
         void Ring(float rad, float w, float start, float sweepT, Vector4 c, float glow, float z, Matrix4x4 m, float tail = 0, float ticks = 0) { if (c.W < .003f) return; float q = (rad + w + 12) * 2; e.Put(Fx.Arc, e.Shape("unit", () => [new(new(-.5f, -.5f, 0), -Vector3.UnitZ, new(0, 0)), new(new(.5f, -.5f, 0), -Vector3.UnitZ, new(1, 0)), new(new(-.5f, .5f, 0), -Vector3.UnitZ, new(0, 1)), new(new(-.5f, .5f, 0), -Vector3.UnitZ, new(0, 1)), new(new(.5f, -.5f, 0), -Vector3.UnitZ, new(1, 0)), new(new(.5f, .5f, 0), -Vector3.UnitZ, new(1, 1))]), Matrix4x4.CreateScale(q, q, 1) * Matrix4x4.CreateTranslation(0, 0, z) * m * pose, c, new(rad, w, start, sweepT), new(q, glow, tail, 0), new(ticks, 0, 0, 0)); }
         Matrix4x4 I = Matrix4x4.Identity; float thin = small ? 3.2f : MathF.Max(1.1f, 1.25f / s), drift = _turn * .10f;
 
-        void Solid(string key, Func<Vtx[]> make, Matrix4x4 m, float al = 1, float glow = 0) { if (al > .01f) e.Put(Fx.Metal, e.Shape(key, make), m * pose, Vector4.Lerp(new(.030f, .066f, .120f, 1), new(.100f, .018f, .026f, 1), flood).Al(al), new(1, .62f, glow, 0)); }
+        void Solid(string key, Func<Vtx[]> make, Matrix4x4 m, float al = 1, float glow = 0) { if (al > .01f) e.Put(Fx.Metal, e.Shape(key, make), m * pose, Vector4.Lerp(Vector4.Lerp(new(.030f, .066f, .120f, 1), new(.100f, .018f, .026f, 1), flood), new(.22f, .23f, .26f, 1), whiteMode).Al(al), new(1, .62f, glow, 0)); }
         // Two tilted orbits. The far half of each is drawn now and the near half after the ball, so they really go around it.
         float swing = d >= 0 ? Mo.Ease((d - .3f) / 1.2f) : back; void Orbits(bool near)
         {

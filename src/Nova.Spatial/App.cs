@@ -83,7 +83,7 @@ public sealed partial class App : IDisposable
         {
             var r = await _core.Call("hello", new { role = "shell", pid = Environment.ProcessId, first = false, windows = new[] { (long)_canvas.Handle } }); var set = await _core.Call("settings");
             JsonElement timers = default; try { timers = await _core.Call("timers"); } catch (Exception e) { Log.Error("timers sync", e); }
-            Draw(() => { if (r.Bool("mute") == true) _s.Muted = true; _wakeOn = Flag(set, "voice.wake"); _e.Original = true; if (r.Bool("deepfocus") == true && !_held) { _held = true; _heldAt = _now - 60; _eye.Deepen(null); Home(); } if (timers.ValueKind == JsonValueKind.Array) foreach (var tm in timers.EnumerateArray()) UpsertTimer(tm); _told = -2; TellPanels(); _ = Links(); Log.Info($"core connected, wake word {(_wakeOn ? "on" : "off")}"); });
+            Draw(() => { if (r.Bool("mute") == true) _s.Muted = true; _wakeOn = Flag(set, "voice.wake"); _e.Original = true; if (r.Bool("deepfocus") == true && !_held) { _held = true; _heldAt = _now - 60; _eye.Deepen(null); Home(); } _eye.Cyber = r.Bool("cyber") == true; _eye.Chess = r.Bool("chess") == true; if (timers.ValueKind == JsonValueKind.Array) foreach (var tm in timers.EnumerateArray()) UpsertTimer(tm); _told = -2; TellPanels(); _ = Links(); Log.Info($"core connected, wake word {(_wakeOn ? "on" : "off")}"); });
         }
         catch (Exception e) { Log.Error("hello", e); }
     }
@@ -180,10 +180,10 @@ public sealed partial class App : IDisposable
 
     void Picture()
     {
-        _e.Crimson = _eye.Red; _e.Begin(); _pit.Render(); var (gx, gy) = _eye.Gaze; _pit.Dial(_eye.X.V, _eye.Y.V, _eye.R.V, gx, gy, _eye.Turn); foreach (var p in _panels) p.Draw(); _eye.Draw(); Captions(); Bar(); Pointer(); if (_preview && _eye.State != State.Ambient) { var b = _t.Set("Preview", Role.Label, 14, 200, 1); float r = _eye.R.V, py = _hud ? _eye.Y.V + Cockpit.Size(r) * 238 - 13 : _eye.Y.V - r * (_eye.Deep ? 1.42f : 1.75f) - 22; _e.Layer(); _e.Quad(Fx.Glass, _eye.X.V - b.W / 2 - 12, py - 4, b.W + 24, b.H + 8, Tone.Ice, new(1, 0, .88f, 8), new(b.W + 24, b.H + 8, 1, 0)); _e.Quad(Fx.Text, _eye.X.V - b.W / 2 - Words.Pad, py - Words.Pad, b.TexW, b.TexH, Tone.Amber, new(1, .4f, 0, 0), new(b.TexW, b.TexH, 0, 0), tex: b.View, z: -1); }
+        _e.Crimson = _eye.Red; _e.Chess = _eye.Chess && !_eye.Deep; _e.Begin(); _pit.Render(); var (gx, gy) = _eye.Gaze; _pit.Dial(_eye.X.V, _eye.Y.V, _eye.R.V, gx, gy, _eye.Turn); foreach (var p in _panels) p.Draw(); _eye.Draw(); Captions(); Bar(); Pointer(); if (_preview && _eye.State != State.Ambient) { var b = _t.Set("Preview", Role.Label, 14, 200, 1); float r = _eye.R.V, py = _hud ? _eye.Y.V + Cockpit.Size(r) * 238 - 13 : _eye.Y.V - r * (_eye.Deep ? 1.42f : 1.75f) - 22; _e.Layer(); _e.Quad(Fx.Glass, _eye.X.V - b.W / 2 - 12, py - 4, b.W + 24, b.H + 8, Tone.Ice, new(1, 0, .88f, 8), new(b.W + 24, b.H + 8, 1, 0)); _e.Quad(Fx.Text, _eye.X.V - b.W / 2 - Words.Pad, py - Words.Pad, b.TexW, b.TexH, Tone.Amber, new(1, .4f, 0, 0), new(b.TexW, b.TexH, 0, 0), tex: b.View, z: -1); }
         if (_micDot.V > .01f) { float r = _eye.R.V, x = _eye.X.V + r * 1.3f + 8, y = _eye.Y.V + (r < 40 ? 0 : r * 1.05f); _e.Layer(); _e.Quad(Fx.Disc, x - 10, y - 10, 20, 20, Tone.Black.Al(.9f * _micDot.V), new(7.5f, 0, 0, 0), new(20, 0, 0, 0)); _e.Quad(Fx.Disc, x - 7, y - 7, 14, 14, (_eye.State == State.Ambient ? Tone.Ice : Accent).Al(_micDot.V), new(4, 0, 0, 0), new(14, 0, 0, 0)); }
     }
-    Vector4 Accent => Vector4.Lerp(Tone.Cyan, Tone.Crimson, _e.Crimson);
+    Vector4 Accent => _e.Chess ? Vector4.Lerp(Tone.Cyan, new(.96f, .97f, 1, 1), _e.Crimson) : Vector4.Lerp(Tone.Cyan, Tone.Crimson, _e.Crimson);
 
     /// <summary>What is being said, either side of the eye: yours on the left, NOVA's on the right, each on its own strip of glass.</summary>
     void Captions()
@@ -227,7 +227,7 @@ public sealed partial class App : IDisposable
         float l = 54, rr = _w - p.W - 54, b = Bottom - 24 - p.H, mid = (_w - p.W) / 2;
         Vector2[] w = p switch
         {
-            Today or LensPanel => [new(l, 84), new(rr, 84)], GuidePanel gp => [new(mid, Math.Max(54, (Bottom - gp.Most) / 2 + 10))], Knowledge or CameraPanel => [new(rr, 92), new(l, 92)], TimerPanel => [new(rr, 96), new(l, 96), new(mid, 90)], Answer or Approval => [new(rr, 110), new(l, 110), new(mid, 90)], Steps => [new(l, b), new(rr, b), new(l, 96)],
+            Today or LensPanel or StudyPanel or CyberPanel or ChessPanel => [new(l, 84), new(rr, 84)], GuidePanel gp => [new(mid, Math.Max(54, (Bottom - gp.Most) / 2 + 10))], Knowledge or CameraPanel or FlashcardPanel or QuizPanel => [new(rr, 92), new(l, 92)], UploadPanel => [new(mid, 88), new(l, 90), new(rr, 90)], CallPanel => [new(rr, 92), new(mid, 90), new(l, 92)], NotePanel => [new(l, b), new(rr, b)], DeckPanel => [new(mid, b), new(rr, b), new(l, b)], TimerPanel => [new(rr, 96), new(l, 96), new(mid, 90)], Answer or Approval => [new(rr, 110), new(l, 110), new(mid, 90)], Steps => [new(l, b), new(rr, b), new(l, 96)],
             Instrument => [new(mid, 56), new(rr, 64), new(l, 64)], Research => [new(mid, 84), new(l, b), new(rr, b)], _ => [new(l, b), new(rr, b), new(l, 90)],
         };
         bool Free(Vector2 a) => a.Y >= 8 && _panels.All(o => o == p || o.Leaving >= 0 || a.X + p.W + 10 < o.X.To || o.X.To + o.W + 10 < a.X || a.Y + p.H + 6 < o.Y.To || o.Y.To + o.H + 6 < a.Y);
@@ -263,9 +263,16 @@ public sealed partial class App : IDisposable
         {
             if (_touch.TryGetValue(id, out var o)) { o.Move(x, y, w, h); return; }
             var t = _touch[id] = new OverlayWindow(_gpu, "NOVA " + id, x, y, w, h, false); var c = _gpu.Compositor; var f = c.CreateSpriteVisual(); f.RelativeSizeAdjustment = Vector2.One; f.Brush = c.CreateColorBrush(Windows.UI.Color.FromArgb(2, 255, 255, 255)); t.Root.Children.InsertAtTop(f);
+            if (id == "upload") Pickers.DragAcceptFiles(t.Handle, true);
             POINT grab = default; bool held = false, hover = false;
             t.OnMessage = (m, wp, lp) =>
             {
+                if (m == Pickers.WM_DROPFILES && id == "upload")
+                {
+                    var dropped = Pickers.ReadDrop(wp);
+                    if (dropped.Length > 0) Draw(() => DroppedFiles(dropped));
+                    return 0;
+                }
                 int mx = (short)(lp & 0xFFFF), my = (short)(lp >> 16 & 0xFFFF);
                 switch (m)
                 {
