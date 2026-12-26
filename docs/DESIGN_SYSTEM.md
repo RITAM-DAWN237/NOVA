@@ -33,8 +33,6 @@ Nine graphite leaves in a five-part mount: a mechanical iris, drawn in real time
 - **Advanced:** the leaves separate and a second layer turns the other way behind them. It appears only while long reasoning is really running.
 - **Finished:** the leaves shut, and the whole thing folds back into the line.
 
-**About the Sharingan and Mangekyō Sharingan:** the cinematic directive asked for those exact designs. They are copyrighted character artwork, so I did not reproduce them, or anything meant to pass for them. The Aperture is an original design that meets the rest of the directive: mechanical assembly, two distinct states, synchronised sound, interruption and reduced motion.
-
 ## Motion levels
 
 | Level | Used for | Example |
